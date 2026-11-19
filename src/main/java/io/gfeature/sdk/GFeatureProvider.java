@@ -1,0 +1,291 @@
+package io.gfeature.sdk;
+
+import dev.openfeature.sdk.ErrorCode;
+import dev.openfeature.sdk.EvaluationContext;
+import dev.openfeature.sdk.EventProvider;
+import dev.openfeature.sdk.Hook;
+import dev.openfeature.sdk.Metadata;
+import dev.openfeature.sdk.ProviderEvaluation;
+import dev.openfeature.sdk.ProviderEventDetails;
+import dev.openfeature.sdk.ProviderState;
+import dev.openfeature.sdk.TrackingEventDetails;
+import dev.openfeature.sdk.Value;
+import dev.openfeature.sdk.exceptions.ProviderNotReadyError;
+import io.opentelemetry.context.Scope;
+import java.security.PublicKey;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
+
+/** OpenFeature Provider backed by local GFeature snapshots or remote OFREP. */
+public final class GFeatureProvider extends EventProvider {
+    private static final Metadata METADATA = () -> "gfeature";
+
+    private final GFeatureConfig config;
+    private final TelemetryRuntime telemetry;
+    private final SnapshotRuntime runtime;
+    private final OfrepClient ofrep;
+    private final Hook<?> hook;
+    private final ReentrantLock operationLock = new ReentrantLock();
+
+    public GFeatureProvider(GFeatureConfig config) {
+        this.config = config;
+        telemetry = new TelemetryRuntime(config);
+        hook = telemetry.enabled() ? new TelemetryHook(telemetry) : null;
+        RuntimeEvents events = new RuntimeEvents() {
+            @Override public void stale(String message) { emitStale(message); }
+            @Override public void ready(long revision) { emitReady(revision); }
+            @Override public void changed(List<String> flags, long revision) { emitChanged(flags, revision); }
+            @Override public void error(String message) { emitError(message); }
+        };
+        runtime = new SnapshotRuntime(config, telemetry, events);
+        ofrep = new OfrepClient(config, runtime.transport, telemetry);
+    }
+
+    @Override
+    public Metadata getMetadata() {
+        return METADATA;
+    }
+
+    @Override
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public List<Hook> getProviderHooks() {
+        if (hook == null) return List.of();
+        List<Hook> hooks = new ArrayList<>(1);
+        hooks.add((Hook) hook);
+        return hooks;
+    }
+
+    @Override
+    public void initialize(EvaluationContext evaluationContext) {
+        operationLock.lock();
+        try {
+            if (runtime.readyForEvaluation()) return;
+            if (config.mode() == Mode.REMOTE_OFREP && !config.disableRemoteHealthCheck()) {
+                checkHealth();
+            }
+            runtime.initialize();
+            runtime.clearError("init");
+        } catch (RuntimeException error) {
+            runtime.recordError("init", error);
+            throw new ProviderNotReadyError(error.getMessage(), error);
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    @Override
+    public void shutdown() {
+        operationLock.lock();
+        try {
+            runtime.shutdown();
+        } finally {
+            try {
+                super.shutdown();
+            } finally {
+                operationLock.unlock();
+            }
+        }
+    }
+
+    @Override
+    public ProviderEvaluation<Boolean> getBooleanEvaluation(
+            String key, Boolean defaultValue, EvaluationContext context) {
+        Resolution resolution = resolve(key, defaultValue, context);
+        if (!(resolution.value() instanceof Boolean)) {
+            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
+        }
+        return OpenFeatureAdapter.evaluation((Boolean) resolution.value(), resolution);
+    }
+
+    @Override
+    public ProviderEvaluation<String> getStringEvaluation(
+            String key, String defaultValue, EvaluationContext context) {
+        Resolution resolution = resolve(key, defaultValue, context);
+        if (!(resolution.value() instanceof String)) {
+            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
+        }
+        return OpenFeatureAdapter.evaluation((String) resolution.value(), resolution);
+    }
+
+    @Override
+    public ProviderEvaluation<Integer> getIntegerEvaluation(
+            String key, Integer defaultValue, EvaluationContext context) {
+        Resolution resolution = resolve(key, defaultValue, context);
+        Object value = resolution.value();
+        if (!(value instanceof Number number)
+                || !Double.isFinite(number.doubleValue())
+                || number.doubleValue() != Math.rint(number.doubleValue())
+                || number.doubleValue() < Integer.MIN_VALUE
+                || number.doubleValue() > Integer.MAX_VALUE) {
+            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
+        } else {
+            resolution.value(number.intValue());
+        }
+        return OpenFeatureAdapter.evaluation((Integer) resolution.value(), resolution);
+    }
+
+    @Override
+    public ProviderEvaluation<Double> getDoubleEvaluation(
+            String key, Double defaultValue, EvaluationContext context) {
+        Resolution resolution = resolve(key, defaultValue, context);
+        Object value = resolution.value();
+        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
+        } else {
+            resolution.value(number.doubleValue());
+        }
+        return OpenFeatureAdapter.evaluation((Double) resolution.value(), resolution);
+    }
+
+    @Override
+    public ProviderEvaluation<Value> getObjectEvaluation(
+            String key, Value defaultValue, EvaluationContext context) {
+        Object defaultObject;
+        try {
+            defaultObject = Contexts.fromValue(defaultValue);
+        } catch (RuntimeException error) {
+            return OpenFeatureAdapter.evaluation(defaultValue,
+                    Resolution.error(defaultValue, "TYPE_MISMATCH", "default object value is invalid"));
+        }
+        Resolution resolution = resolve(key, defaultObject, context);
+        if (!(resolution.value() instanceof Map<?, ?>) && !(resolution.value() instanceof List<?>)) {
+            resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved value is not an object");
+        }
+        Value value;
+        try {
+            value = Value.objectToValue(resolution.value());
+        } catch (RuntimeException error) {
+            resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved object value is invalid");
+            value = defaultValue;
+        }
+        return OpenFeatureAdapter.evaluation(value, resolution);
+    }
+
+    @Override
+    public void track(String eventName, EvaluationContext evaluationContext, TrackingEventDetails details) {
+        if (!runtime.readyForEvaluation()) {
+            IllegalStateException error = new IllegalStateException("provider is not initialized");
+            runtime.recordError("track", error);
+            telemetry.recordTracking(eventName, error);
+            return;
+        }
+        Map<String, Object> context;
+        Map<String, Object> attributes;
+        double value;
+        try {
+            context = Contexts.evaluation(evaluationContext);
+            attributes = details == null ? Map.of() : Contexts.evaluationMap(details.asObjectMap());
+            value = details == null ? 0 : details.getValue().map(Number::doubleValue).orElse(0.0);
+            if (!Double.isFinite(value)) throw new IllegalArgumentException("tracking value must be finite");
+        } catch (RuntimeException error) {
+            runtime.recordError("track", error);
+            telemetry.recordTracking(eventName, error);
+            return;
+        }
+        Object targeting = context.get("targetingKey");
+        TrackingEvent event = new TrackingEvent(
+                eventName, targeting instanceof String text ? text : "",
+                Collections.unmodifiableMap(new LinkedHashMap<>(context)), value,
+                Collections.unmodifiableMap(new LinkedHashMap<>(attributes)));
+        Throwable failure = null;
+        if (config.trackingHandler() != null) {
+            try {
+                config.trackingHandler().track(event);
+            } catch (Exception error) {
+                failure = error;
+                runtime.recordError("track", error);
+            }
+        }
+        if (failure == null) runtime.clearError("track");
+        telemetry.recordTracking(eventName, failure);
+    }
+
+    /** Immediately fetch and verify the local-snapshot endpoint. */
+    public void refresh() {
+        if (config.mode() != Mode.LOCAL_SNAPSHOT) {
+            throw new IllegalStateException("refresh is only available in local snapshot mode");
+        }
+        runtime.refresh();
+    }
+
+    /** Probe the configured center health endpoint. */
+    public void checkHealth() {
+        operationLock.lock();
+        try {
+            if (runtime.isClosed()) throw new IllegalStateException("provider is shut down");
+            if (config.endpoint() == null) throw new IllegalStateException("health check requires an endpoint");
+            ofrep.checkHealth();
+            runtime.clearError("health");
+        } catch (RuntimeException error) {
+            runtime.recordError("health", error);
+            throw error;
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    public Diagnostics diagnostics() {
+        return runtime.diagnostics();
+    }
+
+    public void updateTrustedSigningKeys(Map<String, PublicKey> keys) {
+        runtime.updateTrustedSigningKeys(keys);
+    }
+
+    @Override
+    @Deprecated
+    public ProviderState getState() {
+        return switch (runtime.diagnostics().state()) {
+            case READY -> ProviderState.READY;
+            case STALE -> ProviderState.STALE;
+            case NOT_READY, STOPPING -> ProviderState.NOT_READY;
+        };
+    }
+
+    private Resolution resolve(String key, Object defaultValue, EvaluationContext evaluationContext) {
+        Map<String, Object> context;
+        try {
+            context = Contexts.evaluation(evaluationContext);
+        } catch (RuntimeException error) {
+            return Resolution.error(defaultValue, "INVALID_CONTEXT", error.getMessage());
+        }
+        Resolution resolution = Resolution.error(defaultValue, "GENERAL", "evaluation failed");
+        TelemetryRuntime.EvaluationOperation operation = telemetry.startEvaluation(key);
+        try (Scope ignored = operation.makeCurrent()) {
+            resolution = !runtime.readyForEvaluation()
+                    ? Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider is not initialized")
+                    : config.mode() == Mode.REMOTE_OFREP
+                    ? ofrep.evaluate(key, defaultValue, context)
+                    : runtime.evaluate(key, defaultValue, context);
+            return resolution;
+        } finally {
+            operation.finish(resolution);
+        }
+    }
+
+    private void emitStale(String message) {
+        emitProviderStale(ProviderEventDetails.builder()
+                .message(message).errorCode(ErrorCode.GENERAL).build());
+    }
+
+    private void emitReady(long revision) {
+        emitProviderReady(ProviderEventDetails.builder()
+                .message("gfeature snapshot refresh recovered")
+                .eventMetadata(OpenFeatureAdapter.metadata(Map.of("revision", revision))).build());
+    }
+
+    private void emitChanged(List<String> flags, long revision) {
+        emitProviderConfigurationChanged(ProviderEventDetails.builder()
+                .flagsChanged(flags).message("gfeature snapshot changed")
+                .eventMetadata(OpenFeatureAdapter.metadata(Map.of("revision", revision))).build());
+    }
+
+    private void emitError(String message) {
+        emitProviderError(ProviderEventDetails.builder()
+                .message(message).errorCode(ErrorCode.PROVIDER_NOT_READY).build());
+    }
+}

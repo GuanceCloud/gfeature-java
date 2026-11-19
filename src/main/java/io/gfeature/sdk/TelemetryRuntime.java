@@ -1,0 +1,201 @@
+package io.gfeature.sdk;
+
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.metrics.DoubleHistogram;
+import io.opentelemetry.api.metrics.LongCounter;
+import io.opentelemetry.api.metrics.Meter;
+import io.opentelemetry.api.metrics.MeterProvider;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.TracerProvider;
+import io.opentelemetry.context.Scope;
+
+final class TelemetryRuntime {
+    static final String INSTRUMENTATION_NAME = "io.gfeature.sdk";
+
+    private final boolean enabled;
+    private final Attributes base;
+    private final Tracer tracer;
+    private final LongCounter evaluations;
+    private final DoubleHistogram evaluationDuration;
+    private final LongCounter refreshes;
+    private final DoubleHistogram refreshDuration;
+    private final LongCounter healthChecks;
+    private final DoubleHistogram healthDuration;
+    private final LongCounter sseConnections;
+    private final LongCounter sseEvents;
+    private final LongCounter hookInvocations;
+    private final LongCounter trackingEvents;
+
+    TelemetryRuntime(GFeatureConfig config) {
+        enabled = !config.telemetry().disabled();
+        base = Attributes.builder()
+                .put("gfeature.project", config.project())
+                .put("gfeature.environment", config.environment())
+                .put("gfeature.mode", config.mode().wireValue())
+                .put("feature_flag.provider.name", "gfeature")
+                .build();
+        if (!enabled) {
+            tracer = null;
+            evaluations = refreshes = healthChecks = sseConnections = sseEvents = hookInvocations = trackingEvents = null;
+            evaluationDuration = refreshDuration = healthDuration = null;
+            return;
+        }
+        TracerProvider tracerProvider = config.telemetry().tracerProvider() == null
+                ? GlobalOpenTelemetry.get().getTracerProvider() : config.telemetry().tracerProvider();
+        MeterProvider meterProvider = config.telemetry().meterProvider() == null
+                ? GlobalOpenTelemetry.get().getMeterProvider() : config.telemetry().meterProvider();
+        tracer = tracerProvider.get(INSTRUMENTATION_NAME);
+        Meter meter = meterProvider.get(INSTRUMENTATION_NAME);
+        evaluations = meter.counterBuilder("gfeature.evaluations")
+                .setDescription("Feature flag evaluations").build();
+        evaluationDuration = meter.histogramBuilder("gfeature.evaluation.duration").setUnit("ms").build();
+        refreshes = meter.counterBuilder("gfeature.snapshot.refreshes").build();
+        refreshDuration = meter.histogramBuilder("gfeature.snapshot.refresh.duration").setUnit("ms").build();
+        healthChecks = meter.counterBuilder("gfeature.center.health_checks").build();
+        healthDuration = meter.histogramBuilder("gfeature.center.health_check.duration").setUnit("ms").build();
+        sseConnections = meter.counterBuilder("gfeature.sse.connections").build();
+        sseEvents = meter.counterBuilder("gfeature.sse.events").build();
+        hookInvocations = meter.counterBuilder("gfeature.hook.invocations").build();
+        trackingEvents = meter.counterBuilder("gfeature.tracking.events").build();
+    }
+
+    boolean enabled() {
+        return enabled;
+    }
+
+    EvaluationOperation startEvaluation(String flagKey) {
+        if (!enabled) return new EvaluationOperation(null, Attributes.empty(), 0);
+        Attributes attributes = attributes()
+                .put("gfeature.flag_key", flagKey)
+                .put("feature_flag.key", flagKey)
+                .build();
+        Span span = tracer.spanBuilder("gfeature.evaluate").setAllAttributes(attributes).startSpan();
+        return new EvaluationOperation(span, attributes, System.nanoTime());
+    }
+
+    Operation startOperation(String name) {
+        if (!enabled) return new Operation(name, null, 0);
+        Span span = tracer.spanBuilder(name)
+                .setSpanKind(SpanKind.CLIENT)
+                .setAllAttributes(base)
+                .startSpan();
+        return new Operation(name, span, System.nanoTime());
+    }
+
+    void recordSseEvent(String eventType) {
+        if (!enabled) return;
+        Attributes attributes = attributes().put("gfeature.sse.event_type", eventType).build();
+        sseEvents.add(1, attributes);
+        Span.current().addEvent("gfeature.sse.event", attributes);
+    }
+
+    void recordHook(String stage, String flagKey, Throwable error) {
+        if (!enabled) return;
+        Attributes attributes = attributes()
+                .put("gfeature.hook.stage", stage)
+                .put("gfeature.flag_key", flagKey)
+                .build();
+        hookInvocations.add(1, attributes);
+        Span span = Span.current();
+        span.addEvent("gfeature.hook." + stage, attributes);
+        if (error != null) span.recordException(error);
+    }
+
+    void recordTracking(String name, Throwable error) {
+        if (!enabled) return;
+        Attributes attributes = attributes()
+                .put("gfeature.tracking.name", name)
+                .put("gfeature.outcome", error == null ? "success" : "error")
+                .build();
+        trackingEvents.add(1, attributes);
+        Span.current().addEvent("gfeature.track", attributes);
+    }
+
+    private AttributesBuilder attributes() {
+        return Attributes.builder().putAll(base);
+    }
+
+    final class EvaluationOperation {
+        private final Span span;
+        private final Attributes initial;
+        private final long started;
+
+        private EvaluationOperation(Span span, Attributes initial, long started) {
+            this.span = span;
+            this.initial = initial;
+            this.started = started;
+        }
+
+        Scope makeCurrent() {
+            return span == null ? () -> {} : span.makeCurrent();
+        }
+
+        void finish(Resolution resolution) {
+            if (span == null) return;
+            boolean failed = resolution != null && !resolution.errorCode().isEmpty();
+            Attributes attributes = Attributes.builder().putAll(initial)
+                    .put("gfeature.outcome", failed ? "error" : "success")
+                    .put("gfeature.reason", resolution == null ? "" : resolution.reason())
+                    .put("gfeature.error_code", resolution == null ? "" : resolution.errorCode())
+                    .put("feature_flag.result.reason", resolution == null ? "" : resolution.reason())
+                    .put("feature_flag.result.variant",
+                            resolution == null || resolution.variant() == null ? "" : resolution.variant())
+                    .put("error.type", resolution == null ? "" : resolution.errorCode())
+                    .build();
+            evaluations.add(1, attributes);
+            evaluationDuration.record(elapsedMillis(started), attributes);
+            span.setAllAttributes(attributes);
+            if (failed) span.setStatus(StatusCode.ERROR, resolution.errorMessage());
+            span.end();
+        }
+    }
+
+    final class Operation {
+        private final String name;
+        private final Span span;
+        private final long started;
+
+        private Operation(String name, Span span, long started) {
+            this.name = name;
+            this.span = span;
+            this.started = started;
+        }
+
+        Scope makeCurrent() {
+            return span == null ? () -> {} : span.makeCurrent();
+        }
+
+        void finish(Throwable error) {
+            if (span == null) return;
+            Attributes attributes = attributes().put("gfeature.outcome", error == null ? "success" : "error").build();
+            double duration = elapsedMillis(started);
+            switch (name) {
+                case "gfeature.snapshot.refresh" -> {
+                    refreshes.add(1, attributes);
+                    refreshDuration.record(duration, attributes);
+                }
+                case "gfeature.center.health_check" -> {
+                    healthChecks.add(1, attributes);
+                    healthDuration.record(duration, attributes);
+                }
+                case "gfeature.sse.connect" -> sseConnections.add(1, attributes);
+                default -> { }
+            }
+            span.setAllAttributes(attributes);
+            if (error != null) {
+                span.recordException(error);
+                span.setStatus(StatusCode.ERROR, error.getMessage());
+            }
+            span.end();
+        }
+    }
+
+    private static double elapsedMillis(long started) {
+        return (System.nanoTime() - started) / 1_000_000.0;
+    }
+}
