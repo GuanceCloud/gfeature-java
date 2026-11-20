@@ -2,6 +2,21 @@
 
 Java 17+ server-side OpenFeature Provider for GFeature.
 
+For an existing Maven application, clone the Java SDK from GitHub and install
+its JAR and POM into your local Maven repository.
+
+```sh
+git clone --depth 1 git@github.com:GuanceCloud/gfeature-java.git
+cd gfeature-java
+mvn -DskipTests install
+mvn -q help:evaluate -Dexpression=project.version -DforceStdout
+```
+
+Add `io.gfeature:gfeature-openfeature-provider` to your application's
+`dependencies` with the version printed by the last command. Build the SDK in
+CI as well if the application uses a separate Maven repository. The runnable
+example below uses the SDK checkout directly.
+
 - [Connect Java to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
@@ -29,19 +44,21 @@ The Trace exporter sends spans such as `gfeature.evaluate`.
 
 ### Install the provider and OpenTelemetry SDK
 
-From the repository root, build the SDK and copy its runtime dependencies:
+Run the demo commands from the directory containing the SDK's `pom.xml`
+(the Java checkout root, or `java/` in the multi-language repository). Build the
+provider and copy its runtime dependencies.
 
 ```sh
-mvn -f pom.xml -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
+mvn -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
 ```
 
 Add the OpenTelemetry SDK and OTLP exporter to your application's Maven
 dependencies, using the same OpenTelemetry version as the provider. Run this
-from the repository root to download those dependencies for the standalone demo:
+from the same directory to download those dependencies for the standalone demo.
 
 ```sh
 otel_demo=$(mktemp -d)
-otel_version=$(mvn -q -f pom.xml help:evaluate -Dexpression=opentelemetry.version -DforceStdout)
+otel_version=$(mvn -q help:evaluate -Dexpression=opentelemetry.version -DforceStdout)
 cat > "$otel_demo/pom.xml" <<'EOF'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -143,7 +160,7 @@ class GFeatureQuickstart {
 }
 ```
 
-Run from the repository root. Closing the SDK flushes both signals before the
+Run from the same SDK directory. Closing the SDK flushes both signals before the
 one-shot process exits:
 
 ```sh
