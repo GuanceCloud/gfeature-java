@@ -22,8 +22,8 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>
     <openfeature.version>1.21.0</openfeature.version>
-    <opentelemetry.version>1.64.0</opentelemetry.version>
-    <jackson.version>2.22.1</jackson.version>
+    <opentelemetry.version>1.67.0</opentelemetry.version>
+    <jackson.version>2.22.3</jackson.version>
     <junit.version>5.13.4</junit.version>
   </properties>
 
