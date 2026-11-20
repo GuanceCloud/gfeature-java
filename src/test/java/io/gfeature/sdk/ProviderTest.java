@@ -21,12 +21,14 @@ import dev.openfeature.sdk.exceptions.ProviderNotReadyError;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +36,91 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class ProviderTest {
+    @Test
+    void multiProviderForwardsEachPaymentOnce() throws Exception {
+        var snapshot = Snapshot.fromNode((ObjectNode) TestData.read("testdata/evaluator-v1/vectors.json").path("snapshot"));
+        for (boolean primaryHandles : List.of(false, true)) {
+            List<String> calls = new ArrayList<>();
+            var config = GFeatureConfig.builder().project("conformance").environment("test").initialSnapshot(snapshot);
+            if (primaryHandles) config.trackingHandler(event -> calls.add("primary/" + event.targetingKey()));
+            var primary = config.build();
+            var backup = config.trackingHandler(event -> calls.add("backup/" + event.targetingKey())).build();
+            var api = OpenFeatureAPI.createIsolated();
+            try {
+                api.setProviderAndWait(new GFeatureMultiProvider(primary, backup));
+                var client = api.getClient();
+                var user = new ImmutableContext("user-3");
+                assertEquals("on", client.getBooleanDetails("rollout", false, user).getVariant());
+                client.track("paid", user);
+                client.track("paid", user);
+                String expected = (primaryHandles ? "primary/" : "backup/") + "user-3";
+                assertEquals(List.of(expected, expected), calls);
+            } finally { api.shutdown(); }
+        }
+    }
+
+    @Test
+    void multiProviderStartsAndTracksWithEitherChildOffline() throws Exception {
+        var snapshotRequests = new LinkedBlockingQueue<Boolean>();
+        var snapshot = TestData.evaluatorSnapshot().toJson();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/healthz", exchange -> {
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
+        server.createContext("/", exchange -> {
+            snapshotRequests.add(true);
+            exchange.sendResponseHeaders(200, snapshot.length);
+            exchange.getResponseBody().write(snapshot);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var user = new ImmutableContext("user-3");
+            List<String> payments = new ArrayList<>();
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
+            var healthy = GFeatureConfig.builder().project("conformance").environment("test")
+                    .endpoint(endpoint).disableSse(true).refreshInterval(Duration.ofMillis(10))
+                    .trackingHandler(event -> payments.add("healthy/" + event.targetingKey())).build();
+            var down = GFeatureConfig.builder().project("conformance").environment("test")
+                    .mode(Mode.REMOTE_OFREP).endpoint(endpoint)
+                    .trackingHandler(event -> payments.add("offline/" + event.targetingKey())).build();
+            for (boolean primaryDown : List.of(false, true)) {
+                var api = OpenFeatureAPI.createIsolated();
+                try {
+                    api.setProviderAndWait(primaryDown ? new GFeatureMultiProvider(down, healthy)
+                            : new GFeatureMultiProvider(healthy, down));
+                    var client = api.getClient();
+                    assertEquals("on", client.getBooleanDetails("rollout", false, user).getVariant());
+                    client.track("paid", user);
+                    assertEquals(List.of("healthy/user-3"), payments);
+                    payments.clear();
+                    // Observe both the initial download and a scheduled refresh.
+                    assertNotNull(snapshotRequests.poll(2, TimeUnit.SECONDS));
+                    assertNotNull(snapshotRequests.poll(2, TimeUnit.SECONDS));
+                } finally { api.shutdown(); }
+                snapshotRequests.clear();
+                assertNull(snapshotRequests.poll(100, TimeUnit.MILLISECONDS));
+            }
+            var api = OpenFeatureAPI.createIsolated();
+            try {
+                var error = assertThrows(Exception.class,
+                        () -> api.setProviderAndWait(new GFeatureMultiProvider(down, down)));
+                assertTrue(error.toString().contains("503"), error.toString());
+                api.getClient().track("paid", user);
+                assertTrue(payments.isEmpty());
+            } finally { api.shutdown(); }
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void nativeDatesUseTheSameUtcStringForTargeting() {
+        String literal = "2026-01-01T08:00:00.120+08:00";
+        assertEquals(List.of("2026-01-01T00:00:00Z", "2026-01-01T00:00:00.12Z", literal),
+                JsonSupport.jsonCompatible(List.of(java.time.Instant.parse("2026-01-01T00:00:00Z"),
+                        java.time.Instant.parse(literal), literal)));
+    }
+
     @Test
     void contextNormalizationRejectsUnsafeNumbersAndCycles() {
         assertThrows(IllegalArgumentException.class,
@@ -153,7 +240,12 @@ class ProviderTest {
                     "malformed-error", false, new ImmutableContext("user-1"));
             assertFalse(malformed.getValue());
             assertEquals(ErrorCode.PARSE_ERROR, malformed.getErrorCode());
-            assertEquals(List.of("token-1", "token-2", "token-3", "token-4"), tokens);
+            ProviderEvaluation<String> missing = provider.getStringEvaluation(
+                    "missing-value", "fallback", new ImmutableContext("user-1"));
+            assertEquals("fallback", missing.getValue());
+            assertNull(missing.getVariant());
+            assertEquals(ErrorCode.PARSE_ERROR, missing.getErrorCode());
+            assertEquals(List.of("token-1", "token-2", "token-3", "token-4", "token-5"), tokens);
         } finally {
             provider.shutdown();
             server.stop(0);
@@ -252,6 +344,8 @@ class ProviderTest {
         if (exchange.getRequestURI().getPath().equals("/healthz")) {
             payload = new byte[0];
             status = 204;
+        } else if (exchange.getRequestURI().getPath().endsWith("/missing-value")) {
+            payload = "{\"key\":\"missing-value\",\"reason\":\"SPLIT\",\"variant\":\"B\"}".getBytes(StandardCharsets.UTF_8);
         } else if (exchange.getRequestURI().getPath().endsWith("/code-default")) {
             exchange.getRequestBody().readAllBytes();
             payload = "{\"key\":\"code-default\",\"reason\":\"DEFAULT\"}"

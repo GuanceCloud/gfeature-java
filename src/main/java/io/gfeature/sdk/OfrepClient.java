@@ -78,6 +78,11 @@ final class OfrepClient {
             return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation returned an invalid flag key");
         }
         Map<String, Object> metadata = metadata(result.get("metadata"));
+        String reason = result.path("reason").asText("");
+        if (!result.has("value") && (result.hasNonNull("variant")
+                || !(reason.isEmpty() || reason.equals("DEFAULT") || reason.equals("UNKNOWN")))) {
+            return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation selected a result without a value");
+        }
         if (result.has("value") && !SnapshotValidator.validJson(result.get("value"))) {
             return Resolution.error(defaultValue, "PARSE_ERROR", "remote value is not interoperable JSON");
         }

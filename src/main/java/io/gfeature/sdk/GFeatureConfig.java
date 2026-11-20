@@ -46,9 +46,8 @@ public final class GFeatureConfig {
                     || (builder.apiKey != null && !builder.apiKey.isEmpty()) || clientToken.contains("\r") || clientToken.contains("\n")) {
                 throw new IllegalArgumentException("invalid or conflicting DataWay configuration");
             }
-            base = UriPaths.append(base, "/v1/gfeature");
         }
-        endpoint = base;
+        endpoint = clientToken.isEmpty() ? base : UriPaths.append(base, "/v1/gfeature");
         apiKey = Objects.requireNonNullElse(builder.apiKey, "");
         tokenSource = builder.tokenSource;
         mode = Objects.requireNonNullElse(builder.mode, Mode.LOCAL_SNAPSHOT);
@@ -62,8 +61,13 @@ public final class GFeatureConfig {
         retryInitial = positive(builder.retryInitial, "retry initial");
         retryMax = positive(builder.retryMax, "retry max");
         jitterRatio = builder.jitterRatio;
-        cacheDir = builder.cacheDir == null || clientToken.isEmpty() ? builder.cacheDir
-                : builder.cacheDir.resolve("dataway-" + CacheStore.scopeDigest(normalizeEndpoint(builder.endpoint) + "\0" + clientToken));
+        if (builder.cacheDir != null && endpoint != null) {
+            String prefix = clientToken.isEmpty() ? "direct-" : "dataway-";
+            String credential = clientToken.isEmpty() ? apiKey : clientToken;
+            cacheDir = builder.cacheDir.resolve(prefix + CacheStore.scopeDigest(base + "\0" + credential));
+        } else {
+            cacheDir = builder.cacheDir;
+        }
         initialSnapshot = builder.initialSnapshot;
         disableSse = builder.disableSse;
         disableRemoteHealthCheck = builder.disableRemoteHealthCheck;

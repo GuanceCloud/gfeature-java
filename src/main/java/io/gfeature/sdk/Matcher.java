@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -84,11 +85,27 @@ final class Matcher {
         if (SnapshotValidator.isNumber(left) && SnapshotValidator.isNumber(right)) {
             return ((Number) left).doubleValue() == ((Number) right).doubleValue();
         }
-        return left != null && right != null && left.getClass().equals(right.getClass()) && Objects.equals(left, right);
+        if (left instanceof List<?> a && right instanceof List<?> b) {
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) {
+                if (!equal(a.get(i), b.get(i))) return false;
+            }
+            return true;
+        }
+        if (left instanceof Map<?, ?> a && right instanceof Map<?, ?> b) {
+            if (!a.keySet().equals(b.keySet())) return false;
+            for (Object key : a.keySet()) {
+                if (!equal(a.get(key), b.get(key))) return false;
+            }
+            return true;
+        }
+        return Objects.equals(left, right);
     }
 
     private static int compare(Object left, Object right) {
-        return Double.compare(((Number) left).doubleValue(), ((Number) right).doubleValue());
+        double a = ((Number) left).doubleValue();
+        double b = ((Number) right).doubleValue();
+        return a == b ? 0 : Double.compare(a, b);
     }
 
     private static boolean isNumericOperator(String operator) {

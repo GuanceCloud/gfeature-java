@@ -1,5 +1,6 @@
 package io.gfeature.sdk;
 
+import dev.openfeature.sdk.ProviderEvaluation;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
@@ -135,22 +136,23 @@ final class TelemetryRuntime {
             return span == null ? () -> {} : span.makeCurrent();
         }
 
-        void finish(Resolution resolution) {
+        void finish(ProviderEvaluation<?> result) {
             if (span == null) return;
-            boolean failed = resolution != null && !resolution.errorCode().isEmpty();
+            String error = result == null ? "GENERAL" : result.getErrorCode() == null ? "" : result.getErrorCode().name();
+            String reason = result == null ? "ERROR" : result.getReason();
+            String variant = result == null || result.getVariant() == null ? "" : result.getVariant();
             Attributes attributes = Attributes.builder().putAll(initial)
-                    .put("gfeature.outcome", failed ? "error" : "success")
-                    .put("gfeature.reason", resolution == null ? "" : resolution.reason())
-                    .put("gfeature.error_code", resolution == null ? "" : resolution.errorCode())
-                    .put("feature_flag.result.reason", resolution == null ? "" : resolution.reason())
-                    .put("feature_flag.result.variant",
-                            resolution == null || resolution.variant() == null ? "" : resolution.variant())
-                    .put("error.type", resolution == null ? "" : resolution.errorCode())
+                    .put("gfeature.outcome", error.isEmpty() ? "success" : "error")
+                    .put("gfeature.reason", reason)
+                    .put("gfeature.error_code", error)
+                    .put("feature_flag.result.reason", reason)
+                    .put("feature_flag.result.variant", variant)
+                    .put("error.type", error)
                     .build();
             evaluations.add(1, attributes);
             evaluationDuration.record(elapsedMillis(started), attributes);
             span.setAllAttributes(attributes);
-            if (failed) span.setStatus(StatusCode.ERROR, resolution.errorMessage());
+            if (!error.isEmpty()) span.setStatus(StatusCode.ERROR, result == null ? "evaluation failed" : result.getErrorMessage());
             span.end();
         }
     }

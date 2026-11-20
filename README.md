@@ -5,6 +5,14 @@ Java 17+ server-side OpenFeature Provider for GFeature.
 - [Connect Java to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
+## Primary and backup providers
+
+Register `new GFeatureMultiProvider(primaryConfig, backupConfig)` with
+`api.setProviderAndWait`. Registration succeeds when at least one child
+initializes. It uses OpenFeature's FirstSuccessfulStrategy for
+evaluation and forwards each tracking call to the first ready child with a
+tracking handler. With no handler, the first ready child records the SDK metric.
+
 ## Beacon and OpenTelemetry
 
 **Connecting GFeature to Guance requires OpenTelemetry export to DataKit.**
@@ -21,7 +29,7 @@ The Trace exporter sends spans such as `gfeature.evaluate`.
 
 ### Install the provider and OpenTelemetry SDK
 
-From the repository root, build the Alpha SDK and copy its runtime dependencies:
+From the repository root, build the SDK and copy its runtime dependencies:
 
 ```sh
 mvn -f pom.xml -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
@@ -33,6 +41,7 @@ from the repository root to download those dependencies for the standalone demo:
 
 ```sh
 otel_demo=$(mktemp -d)
+otel_version=$(mvn -q -f pom.xml help:evaluate -Dexpression=opentelemetry.version -DforceStdout)
 cat > "$otel_demo/pom.xml" <<'EOF'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -43,17 +52,17 @@ cat > "$otel_demo/pom.xml" <<'EOF'
     <dependency>
       <groupId>io.opentelemetry</groupId>
       <artifactId>opentelemetry-sdk-extension-autoconfigure</artifactId>
-      <version>1.64.0</version>
+      <version>${otel.version}</version>
     </dependency>
     <dependency>
       <groupId>io.opentelemetry</groupId>
       <artifactId>opentelemetry-exporter-otlp</artifactId>
-      <version>1.64.0</version>
+      <version>${otel.version}</version>
     </dependency>
   </dependencies>
 </project>
 EOF
-mvn -f "$otel_demo/pom.xml" dependency:copy-dependencies -DincludeScope=runtime
+mvn -f "$otel_demo/pom.xml" -Dotel.version="$otel_version" dependency:copy-dependencies -DincludeScope=runtime
 ```
 
 ### Prepare the DataKit receiver
@@ -197,8 +206,9 @@ launches such as `java GFeatureBeaconQuickstart.java`. Use the same
 `GFEATURE_*` and `OTEL_*` settings from above:
 
 ```sh
-curl -fL -o /tmp/beacon-javaagent.jar \
-  https://github.com/beacon-observability/beacon-java/releases/download/v1.3.5/beacon-javaagent-1.3.5.jar
+beacon_jar_url=$(curl -fsSL https://api.github.com/repos/beacon-observability/beacon-java/releases/latest |
+  jq -er '.assets[] | select(.name | startswith("beacon-javaagent-") and endswith(".jar")) | .browser_download_url')
+curl -fL -o /tmp/beacon-javaagent.jar "$beacon_jar_url"
 mkdir -p /tmp/gfeature-java-quickstart
 javac -cp 'target/classes:target/dependency/*' \
   -d /tmp/gfeature-java-quickstart /tmp/GFeatureBeaconQuickstart.java
@@ -225,12 +235,59 @@ java -javaagent:/tmp/opentelemetry-javaagent.jar \
 
 See the [OpenTelemetry Java agent setup](https://opentelemetry.io/docs/zero-code/java/agent/getting-started/).
 
+### OpenTelemetry fields
+
+The instrumentation scope is `io.gfeature.sdk`. GFeature attaches
+`gfeature.project`, `gfeature.environment`, `gfeature.mode`, and
+`feature_flag.provider.name` to its metrics and spans. Your application
+sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
+
+| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| --- | --- | --- | --- |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
+| Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
+| SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
+| SSE event | `gfeature.sse.events` counter | `gfeature.sse.event` event | `gfeature.sse.event_type` |
+| OpenFeature hook | `gfeature.hook.invocations` counter | `gfeature.hook.<stage>` event | `gfeature.hook.stage`, `gfeature.flag_key` |
+| `track()` | `gfeature.tracking.events` counter | `gfeature.track` event | `gfeature.tracking.name`, `gfeature.outcome` |
+
+For A/B reporting, repeated evaluations by the same user each increment
+`gfeature.evaluations`. Each `track` call that reaches the provider increments
+`gfeature.tracking.events` by one with its tracking name and outcome. To count
+payments by group or sum revenue, pass the evaluated variant and payment
+value to your business analytics through the tracking handler.
+
+**Flag evaluation attributes** are present on both evaluation metrics and
+the `gfeature.evaluate` span when a resolution is recorded.
+
+| OTLP attributes | Example value |
+| --- | --- |
+| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
+| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
+| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `gfeature.outcome` | `success` or `error` |
+| `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
+
+The snapshot refresh, health check, and SSE connection spans include
+`gfeature.outcome`. Failed operations also set the span error status and record
+an exception.
+The three span events attach to the active span when available and carry the
+same attributes as their corresponding counters.
+
+In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+For evaluation counts per flag and variant, group by the extracted tags
+`feature_flag_key` and `feature_flag_result_variant` when they are available.
+DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
+`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
+See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
+
 ## Configuration
 
 For a published environment, set the same four variables using the
 [Guance DataWay settings](docs/sdk-setup.md#connect-through-guance-dataway).
 The local build uses the planned Maven coordinates
-`io.gfeature:gfeature-openfeature-provider:0.1.0-alpha.1`.
+`io.gfeature:gfeature-openfeature-provider`.
 
 `Mode.LOCAL_SNAPSHOT` evaluates a verified snapshot in-process and supports SSE,
 polling, ETag, cache/stale fallback, and manual refresh. `Mode.REMOTE_OFREP`

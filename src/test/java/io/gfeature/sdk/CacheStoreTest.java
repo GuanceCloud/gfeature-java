@@ -3,6 +3,7 @@ package io.gfeature.sdk;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
@@ -20,6 +21,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CacheStoreTest {
+    @Test
+    void directCachesAreIsolatedByCenterAndCredential(@TempDir Path root) throws Exception {
+        var builder = GFeatureConfig.builder().project("conformance").environment("test").cacheDir(root);
+        var first = new CacheStore(builder.endpoint("https://one.test").apiKey("first").build());
+        first.save(snapshot(3, 1), Map.of());
+        assertEquals(3, new CacheStore(builder.endpoint("https://one.test/").build()).load(Map.of()).snapshot().revision());
+        assertNull(new CacheStore(builder.endpoint("https://two.test").build()).load(Map.of()));
+        assertNull(new CacheStore(builder.endpoint("https://one.test").apiKey("other").build()).load(Map.of()));
+    }
+
     @Test
     void verifiedCandidateRepairsRejectedCache(@TempDir Path cacheDir) throws Exception {
         CacheStore store = new CacheStore(config(cacheDir));

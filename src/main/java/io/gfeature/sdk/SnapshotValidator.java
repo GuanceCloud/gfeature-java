@@ -26,11 +26,11 @@ final class SnapshotValidator {
 
     static void validate(ObjectNode snapshot) {
         if (!validJson(snapshot)) throw invalid("snapshot contains non-interoperable JSON");
-        if (!snapshot.path("schemaVersion").isIntegralNumber() || !snapshot.path("schemaVersion").canConvertToInt()
+        if (!snapshot.path("schemaVersion").canConvertToExactIntegral() || !snapshot.path("schemaVersion").canConvertToInt()
                 || snapshot.path("schemaVersion").asInt() != Version.SNAPSHOT_SCHEMA_VERSION) {
             throw invalid("unsupported snapshot schema version " + snapshot.path("schemaVersion"));
         }
-        if (!snapshot.path("evaluatorVersion").isIntegralNumber()
+        if (!snapshot.path("evaluatorVersion").canConvertToExactIntegral()
                 || !snapshot.path("evaluatorVersion").canConvertToInt()
                 || snapshot.path("evaluatorVersion").asInt() != Version.EVALUATOR_VERSION) {
             throw invalid("unsupported evaluator version " + snapshot.path("evaluatorVersion"));
@@ -40,7 +40,7 @@ final class SnapshotValidator {
                 || snapshot.path("environment").textValue().isEmpty()) {
             throw invalid("project and environment are required");
         }
-        if (!snapshot.path("revision").isIntegralNumber() || !snapshot.path("revision").canConvertToLong()
+        if (!snapshot.path("revision").canConvertToExactIntegral() || !snapshot.path("revision").canConvertToLong()
                 || snapshot.path("revision").asLong() < 1
                 || snapshot.path("revision").asLong() > MAX_SAFE_INTEGER) {
             throw invalid("revision must be a positive interoperable integer");

@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -22,6 +24,8 @@ final class JsonSupport {
             .build())
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    private static final DateTimeFormatter CONTEXT_INSTANT = new DateTimeFormatterBuilder().appendInstant(-1).toFormatter();
 
     private JsonSupport() {}
 
@@ -186,7 +190,7 @@ final class JsonSupport {
             return result;
         }
         if (value instanceof Instant instant) {
-            return instant.toString();
+            return CONTEXT_INSTANT.format(instant);
         }
         if (value instanceof Map<?, ?> map) {
             enter(value, active);

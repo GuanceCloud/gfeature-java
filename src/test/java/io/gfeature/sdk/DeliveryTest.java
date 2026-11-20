@@ -170,7 +170,8 @@ class DeliveryTest {
     void cacheStartsStaleWithoutEndpoint(@TempDir Path cacheDir) throws Exception {
         Snapshot snapshot = snapshot(1, "snapshot-1", 1);
         HttpServer server = snapshotServer(new AtomicReference<>(snapshot.toJson()));
-        GFeatureProvider writer = new GFeatureProvider(localConfig(server, cacheDir, true));
+        GFeatureConfig writerConfig = localConfig(server, cacheDir, true);
+        GFeatureProvider writer = new GFeatureProvider(writerConfig);
         try {
             writer.initialize(ImmutableContext.EMPTY);
             assertEquals(ProviderStatus.READY, writer.diagnostics().state());
@@ -180,7 +181,7 @@ class DeliveryTest {
         }
 
         GFeatureProvider reader = new GFeatureProvider(GFeatureConfig.builder()
-                .project("conformance").environment("test").cacheDir(cacheDir)
+                .project("conformance").environment("test").cacheDir(writerConfig.cacheDir())
                 .telemetry(TelemetryConfig.disabledConfig()).build());
         try {
             reader.initialize(ImmutableContext.EMPTY);

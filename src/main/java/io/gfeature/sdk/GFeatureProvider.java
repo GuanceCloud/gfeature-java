@@ -18,11 +18,12 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantLock;
 
 /** OpenFeature Provider backed by local GFeature snapshots or remote OFREP. */
 public final class GFeatureProvider extends EventProvider {
-    private static final Metadata METADATA = () -> "gfeature";
+    private final Metadata metadata;
 
     private final GFeatureConfig config;
     private final TelemetryRuntime telemetry;
@@ -32,6 +33,11 @@ public final class GFeatureProvider extends EventProvider {
     private final ReentrantLock operationLock = new ReentrantLock();
 
     public GFeatureProvider(GFeatureConfig config) {
+        this(config, "gfeature");
+    }
+
+    GFeatureProvider(GFeatureConfig config, String name) {
+        metadata = () -> name;
         this.config = config;
         telemetry = new TelemetryRuntime(config);
         hook = telemetry.enabled() ? new TelemetryHook(telemetry) : null;
@@ -47,7 +53,7 @@ public final class GFeatureProvider extends EventProvider {
 
     @Override
     public Metadata getMetadata() {
-        return METADATA;
+        return metadata;
     }
 
     @Override
@@ -94,76 +100,90 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<Boolean> getBooleanEvaluation(
             String key, Boolean defaultValue, EvaluationContext context) {
-        Resolution resolution = resolve(key, defaultValue, context);
-        if (!(resolution.value() instanceof Boolean)) {
-            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
-        }
-        return OpenFeatureAdapter.evaluation((Boolean) resolution.value(), resolution);
+        return evaluate(key, () -> {
+            Resolution resolution = resolve(key, defaultValue, context);
+            if (!(resolution.value() instanceof Boolean)) {
+                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
+            }
+            return OpenFeatureAdapter.evaluation((Boolean) resolution.value(), resolution);
+        });
     }
 
     @Override
     public ProviderEvaluation<String> getStringEvaluation(
             String key, String defaultValue, EvaluationContext context) {
-        Resolution resolution = resolve(key, defaultValue, context);
-        if (!(resolution.value() instanceof String)) {
-            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
-        }
-        return OpenFeatureAdapter.evaluation((String) resolution.value(), resolution);
+        return evaluate(key, () -> {
+            Resolution resolution = resolve(key, defaultValue, context);
+            if (!(resolution.value() instanceof String)) {
+                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
+            }
+            return OpenFeatureAdapter.evaluation((String) resolution.value(), resolution);
+        });
     }
 
     @Override
     public ProviderEvaluation<Integer> getIntegerEvaluation(
             String key, Integer defaultValue, EvaluationContext context) {
-        Resolution resolution = resolve(key, defaultValue, context);
-        Object value = resolution.value();
-        if (!(value instanceof Number number)
-                || !Double.isFinite(number.doubleValue())
-                || number.doubleValue() != Math.rint(number.doubleValue())
-                || number.doubleValue() < Integer.MIN_VALUE
-                || number.doubleValue() > Integer.MAX_VALUE) {
-            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
-        } else {
-            resolution.value(number.intValue());
-        }
-        return OpenFeatureAdapter.evaluation((Integer) resolution.value(), resolution);
+        return evaluate(key, () -> {
+            Resolution resolution = resolve(key, defaultValue, context);
+            Object value = resolution.value();
+            if (!(value instanceof Number number)
+                    || !Double.isFinite(number.doubleValue())
+                    || number.doubleValue() != Math.rint(number.doubleValue())
+                    || number.doubleValue() < Integer.MIN_VALUE
+                    || number.doubleValue() > Integer.MAX_VALUE) {
+                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
+            } else {
+                resolution.value(number.intValue());
+            }
+            return OpenFeatureAdapter.evaluation((Integer) resolution.value(), resolution);
+        });
     }
 
     @Override
     public ProviderEvaluation<Double> getDoubleEvaluation(
             String key, Double defaultValue, EvaluationContext context) {
-        Resolution resolution = resolve(key, defaultValue, context);
-        Object value = resolution.value();
-        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-            resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
-        } else {
-            resolution.value(number.doubleValue());
-        }
-        return OpenFeatureAdapter.evaluation((Double) resolution.value(), resolution);
+        return evaluate(key, () -> {
+            Resolution resolution = resolve(key, defaultValue, context);
+            Object value = resolution.value();
+            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
+            } else {
+                resolution.value(number.doubleValue());
+            }
+            return OpenFeatureAdapter.evaluation((Double) resolution.value(), resolution);
+        });
     }
 
     @Override
     public ProviderEvaluation<Value> getObjectEvaluation(
             String key, Value defaultValue, EvaluationContext context) {
-        Object defaultObject;
-        try {
-            defaultObject = Contexts.fromValue(defaultValue);
-        } catch (RuntimeException error) {
-            return OpenFeatureAdapter.evaluation(defaultValue,
-                    Resolution.error(defaultValue, "TYPE_MISMATCH", "default object value is invalid"));
-        }
-        Resolution resolution = resolve(key, defaultObject, context);
-        if (!(resolution.value() instanceof Map<?, ?>) && !(resolution.value() instanceof List<?>)) {
-            resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved value is not an object");
-        }
-        Value value;
-        try {
-            value = Value.objectToValue(resolution.value());
-        } catch (RuntimeException error) {
-            resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved object value is invalid");
-            value = defaultValue;
-        }
-        return OpenFeatureAdapter.evaluation(value, resolution);
+        return evaluate(key, () -> {
+            Object defaultObject;
+            try {
+                defaultObject = Contexts.fromValue(defaultValue);
+            } catch (RuntimeException error) {
+                return OpenFeatureAdapter.evaluation(defaultValue,
+                        Resolution.error(defaultValue, "TYPE_MISMATCH", "default object value is invalid"));
+            }
+            Resolution resolution = resolve(key, defaultObject, context);
+            if (!(resolution.value() instanceof Map<?, ?>) && !(resolution.value() instanceof List<?>)) {
+                resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved value is not an object");
+            }
+            Value value;
+            try {
+                value = Value.objectToValue(resolution.value());
+            } catch (RuntimeException error) {
+                resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved object value is invalid");
+                value = defaultValue;
+            }
+            return OpenFeatureAdapter.evaluation(value, resolution);
+        });
     }
+
+    boolean readyForTracking() { return runtime.readyForEvaluation(); }
+
+    boolean hasTrackingHandler() { return config.trackingHandler() != null; }
 
     @Override
     public void track(String eventName, EvaluationContext evaluationContext, TrackingEventDetails details) {
@@ -253,17 +273,21 @@ public final class GFeatureProvider extends EventProvider {
         } catch (RuntimeException error) {
             return Resolution.error(defaultValue, "INVALID_CONTEXT", error.getMessage());
         }
-        Resolution resolution = Resolution.error(defaultValue, "GENERAL", "evaluation failed");
+        return !runtime.readyForEvaluation()
+                ? Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider is not initialized")
+                : config.mode() == Mode.REMOTE_OFREP
+                ? ofrep.evaluate(key, defaultValue, context)
+                : runtime.evaluate(key, defaultValue, context);
+    }
+
+    private <T> ProviderEvaluation<T> evaluate(String key, Supplier<ProviderEvaluation<T>> evaluation) {
         TelemetryRuntime.EvaluationOperation operation = telemetry.startEvaluation(key);
+        ProviderEvaluation<T> result = null;
         try (Scope ignored = operation.makeCurrent()) {
-            resolution = !runtime.readyForEvaluation()
-                    ? Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider is not initialized")
-                    : config.mode() == Mode.REMOTE_OFREP
-                    ? ofrep.evaluate(key, defaultValue, context)
-                    : runtime.evaluate(key, defaultValue, context);
-            return resolution;
+            result = evaluation.get();
+            return result;
         } finally {
-            operation.finish(resolution);
+            operation.finish(result);
         }
     }
 

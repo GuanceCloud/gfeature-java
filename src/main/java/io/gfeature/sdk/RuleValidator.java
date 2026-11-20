@@ -86,7 +86,7 @@ final class RuleValidator {
         if (!values.isArray()) throw SnapshotValidator.invalid("percentage must be an array");
         long total = 0;
         for (JsonNode allocation : values) {
-            if (!allocation.isObject() || !allocation.path("weight").isIntegralNumber()
+            if (!allocation.isObject() || !allocation.path("weight").canConvertToExactIntegral()
                     || !allocation.path("weight").canConvertToInt()) {
                 throw SnapshotValidator.invalid("percentage allocation is invalid");
             }
