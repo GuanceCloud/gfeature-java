@@ -3,6 +3,7 @@ package io.gfeature.sdk;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -232,16 +233,29 @@ class DeliveryTest {
     }
 
     @Test
-    void sameRevisionCannotChangeImmutableContent() throws Exception {
+    void deletingAFlagRequiresANewRevision() throws Exception {
         AtomicReference<byte[]> current = new AtomicReference<>(snapshot(1, "snapshot-1", 1).toJson());
         HttpServer server = snapshotServer(current);
         GFeatureProvider provider = new GFeatureProvider(localConfig(server, null, true));
         try {
             provider.initialize(ImmutableContext.EMPTY);
-            current.set(snapshot(1, "changed-etag", 2).toJson());
+            ObjectNode candidate = snapshot(1, "changed-etag", 1).root().deepCopy();
+            ((ObjectNode) candidate.path("flags")).remove("disabled");
+            current.set(Snapshot.fromNode(candidate).toJson());
             assertThrows(IllegalStateException.class, provider::refresh);
             assertEquals(ProviderStatus.STALE, provider.diagnostics().state());
             assertEquals(1, provider.diagnostics().revision());
+            var previous = provider.getIntegerEvaluation("disabled", 99, ImmutableContext.EMPTY);
+            assertEquals(1, previous.getValue());
+            assertEquals("one", previous.getVariant());
+
+            candidate.put("revision", 2).put("etag", "snapshot-2");
+            current.set(Snapshot.fromNode(candidate).toJson());
+            provider.refresh();
+            var removed = provider.getIntegerEvaluation("disabled", 99, ImmutableContext.EMPTY);
+            assertEquals(99, removed.getValue());
+            assertNull(removed.getVariant());
+            assertEquals(ErrorCode.FLAG_NOT_FOUND, removed.getErrorCode());
         } finally {
             provider.shutdown();
             server.stop(0);

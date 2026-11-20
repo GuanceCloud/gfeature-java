@@ -40,21 +40,31 @@ class ProviderTest {
     void multiProviderForwardsEachPaymentOnce() throws Exception {
         var snapshot = Snapshot.fromNode((ObjectNode) TestData.read("testdata/evaluator-v1/vectors.json").path("snapshot"));
         for (boolean primaryHandles : List.of(false, true)) {
-            List<String> calls = new ArrayList<>();
+            List<TrackingEvent> primaryPayments = new ArrayList<>();
+            List<TrackingEvent> backupPayments = new ArrayList<>();
             var config = GFeatureConfig.builder().project("conformance").environment("test").initialSnapshot(snapshot);
-            if (primaryHandles) config.trackingHandler(event -> calls.add("primary/" + event.targetingKey()));
+            if (primaryHandles) config.trackingHandler(primaryPayments::add);
             var primary = config.build();
-            var backup = config.trackingHandler(event -> calls.add("backup/" + event.targetingKey())).build();
+            var backup = config.trackingHandler(backupPayments::add).build();
             var api = OpenFeatureAPI.createIsolated();
             try {
                 api.setProviderAndWait(new GFeatureMultiProvider(primary, backup));
                 var client = api.getClient();
                 var user = new ImmutableContext("user-3");
-                assertEquals("on", client.getBooleanDetails("rollout", false, user).getVariant());
-                client.track("paid", user);
-                client.track("paid", user);
-                String expected = (primaryHandles ? "primary/" : "backup/") + "user-3";
-                assertEquals(List.of(expected, expected), calls);
+                var other = new ImmutableContext("user-42");
+                String on = client.getBooleanDetails("rollout", false, user).getVariant();
+                String off = client.getBooleanDetails("rollout", true, other).getVariant();
+                assertEquals("on", on);
+                assertEquals("off", off);
+                client.track("paid", other, new ImmutableTrackingEventDetails(5, Map.of("variant", new Value(off))));
+                var order = new ImmutableTrackingEventDetails(19, Map.of("variant", new Value(on)));
+                client.track("paid", user, order);
+                client.track("paid", user, order);
+                var payments = primaryHandles ? primaryPayments : backupPayments;
+                assertTrue((primaryHandles ? backupPayments : primaryPayments).isEmpty());
+                assertEquals(List.of("user-42", "user-3", "user-3"), payments.stream().map(TrackingEvent::targetingKey).toList());
+                assertEquals(List.of("off", "on", "on"), payments.stream().map(e -> e.attributes().get("variant")).toList());
+                assertEquals(List.of(5.0, 19.0, 19.0), payments.stream().map(TrackingEvent::value).toList());
             } finally { api.shutdown(); }
         }
     }
