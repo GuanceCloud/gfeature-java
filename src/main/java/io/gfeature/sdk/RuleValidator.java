@@ -78,7 +78,33 @@ final class RuleValidator {
             }
         }
         validatePercentage(flagKey, id, flag.path("variants"), percentage);
-        validateConditions(rule.path("conditions"), "flag " + flagKey + " rule " + id);
+        String label = "flag " + flagKey + " rule " + id;
+        validateConditions(rule.path("conditions"), label);
+        if (rule.has("matchTrafficBps")) {
+            JsonNode exposure = rule.get("matchTrafficBps");
+            if (!exposure.canConvertToExactIntegral() || !exposure.canConvertToInt()
+                    || exposure.asInt() < 0 || exposure.asInt() > 10000) {
+                throw SnapshotValidator.invalid("matchTrafficBps must be an integer between 0 and 10000");
+            }
+        }
+        if (rule.has("conditionGroups")) {
+            JsonNode groups = rule.get("conditionGroups");
+            if (rule.has("conditions") || !groups.isArray()) {
+                throw SnapshotValidator.invalid("conditionGroups must be an array and cannot be combined with conditions");
+            }
+            for (JsonNode group : groups) {
+                if (!group.isArray() || group.isEmpty()) {
+                    throw SnapshotValidator.invalid("condition group must be a non-empty array");
+                }
+                for (JsonNode condition : group) {
+                    JsonNode values = condition.get("values");
+                    if (values != null && (!values.isArray() || values.isEmpty())) {
+                        throw SnapshotValidator.invalid("group condition values must be a non-empty array");
+                    }
+                    validateCondition(condition);
+                }
+            }
+        }
     }
 
     private static void validatePercentage(String flagKey, String ruleId, JsonNode variants, JsonNode values) {

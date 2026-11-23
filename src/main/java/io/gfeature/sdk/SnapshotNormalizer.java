@@ -56,6 +56,7 @@ final class SnapshotNormalizer {
         required(target, source, "enabled", JsonSupport.MAPPER.getNodeFactory().booleanNode(false));
         required(target, source, "offVariant", JsonSupport.MAPPER.getNodeFactory().textNode(""));
         target.set("variants", copyOrNull(source.get("variants")));
+        if (source.has("forcedVariantKey")) target.set("forcedVariantKey", source.get("forcedVariantKey").deepCopy());
         normalizePrerequisites(target, source);
         JsonNode rules = source.get("rules");
         if (rules != null && !rules.isNull()) {
@@ -109,6 +110,8 @@ final class SnapshotNormalizer {
             }
         }
         normalizeConditions(target, source);
+        if (source.has("conditionGroups")) target.set("conditionGroups", source.get("conditionGroups").deepCopy());
+        if (source.has("matchTrafficBps")) target.set("matchTrafficBps", source.get("matchTrafficBps").deepCopy());
         if (source.hasNonNull("serve")) {
             JsonNode serve = source.get("serve");
             if (serve.isObject()) {

@@ -113,16 +113,34 @@ final class Matcher {
                 || operator.equals("less_than") || operator.equals("less_or_equal");
     }
 
-    static String split(String flagKey, String targetingKey, JsonNode allocations) {
+    static boolean ruleMatches(JsonNode rule, Map<String, Object> context) {
+        JsonNode groups = rule.path("conditionGroups");
+        if (groups.isEmpty()) return conditions(rule.path("conditions"), context);
+        for (JsonNode group : groups) {
+            if (conditions(group, context)) return true;
+        }
+        return false;
+    }
+
+    static boolean inRollout(String flagKey, String targetingKey, int exposure) {
+        return exposure == 10000 || (exposure > 0 && !targetingKey.isEmpty()
+                && bucket(flagKey + ":exposure:" + targetingKey) < exposure);
+    }
+
+    private static long bucket(String input) {
         byte[] digest;
         try {
             digest = MessageDigest.getInstance("SHA-256")
-                    .digest((flagKey + ":" + targetingKey).getBytes(StandardCharsets.UTF_8));
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException(error);
         }
         long prefix = ByteBuffer.wrap(digest).getLong();
-        long bucket = Long.remainderUnsigned(prefix, 10000);
+        return Long.remainderUnsigned(prefix, 10000);
+    }
+
+    static String split(String flagKey, String targetingKey, JsonNode allocations) {
+        long bucket = bucket(flagKey + ":" + targetingKey);
         int total = 0;
         for (JsonNode allocation : allocations) {
             total += allocation.path("weight").asInt();

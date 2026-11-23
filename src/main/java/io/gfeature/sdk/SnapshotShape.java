@@ -8,9 +8,9 @@ import java.util.function.Consumer;
 final class SnapshotShape {
     private static final Set<String> SNAPSHOT = Set.of("schemaVersion", "evaluatorVersion", "project", "environment", "revision", "etag", "generatedAt", "segments", "flags", "integrity");
     private static final Set<String> SEGMENT = Set.of("key", "included", "excluded", "conditions");
-    private static final Set<String> FLAG = Set.of("key", "type", "enabled", "offVariant", "variants", "prerequisites", "rules", "metadata");
+    private static final Set<String> FLAG = Set.of("key", "type", "enabled", "offVariant", "forcedVariantKey", "variants", "prerequisites", "rules", "metadata");
     private static final Set<String> PREREQUISITE = Set.of("flagKey", "variant");
-    private static final Set<String> RULE = Set.of("id", "segment", "timeWindow", "conditions", "serve", "percentage");
+    private static final Set<String> RULE = Set.of("id", "segment", "timeWindow", "conditions", "conditionGroups", "matchTrafficBps", "serve", "percentage");
     private static final Set<String> WINDOW = Set.of("start", "end");
     private static final Set<String> CONDITION = Set.of("attribute", "operator", "value", "values");
     private static final Set<String> SERVE = Set.of("variant");
@@ -41,6 +41,10 @@ final class SnapshotShape {
         shape(value, RULE, "rule", item -> {
             shape(item.get("timeWindow"), WINDOW, "time window", null);
             conditions(item.get("conditions"));
+            if (item.has("conditions") && item.has("conditionGroups")) {
+                throw SnapshotValidator.invalid("conditions and conditionGroups cannot be combined");
+            }
+            list(item.get("conditionGroups"), SnapshotShape::conditions);
             shape(item.get("serve"), SERVE, "serve", null);
             list(item.get("percentage"), entry -> shape(entry, ALLOCATION, "allocation", null));
         });

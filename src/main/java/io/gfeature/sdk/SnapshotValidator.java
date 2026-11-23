@@ -26,8 +26,9 @@ final class SnapshotValidator {
 
     static void validate(ObjectNode snapshot) {
         if (!validJson(snapshot)) throw invalid("snapshot contains non-interoperable JSON");
-        if (!snapshot.path("schemaVersion").canConvertToExactIntegral() || !snapshot.path("schemaVersion").canConvertToInt()
-                || snapshot.path("schemaVersion").asInt() != Version.SNAPSHOT_SCHEMA_VERSION) {
+        JsonNode schema = snapshot.path("schemaVersion");
+        if (!schema.canConvertToExactIntegral() || !schema.canConvertToInt()
+                || schema.asInt() != Version.SNAPSHOT_SCHEMA_VERSION) {
             throw invalid("unsupported snapshot schema version " + snapshot.path("schemaVersion"));
         }
         if (!snapshot.path("evaluatorVersion").canConvertToExactIntegral()
@@ -96,6 +97,12 @@ final class SnapshotValidator {
         String offVariant = flag.path("offVariant").textValue();
         if (!variants.has(offVariant)) {
             throw invalid("flag " + key + " references missing off variant " + offVariant);
+        }
+        if (flag.has("forcedVariantKey")) {
+            JsonNode forced = flag.get("forcedVariantKey");
+            if (!forced.isTextual() || forced.textValue().isEmpty() || !variants.has(forced.textValue())) {
+                throw invalid("forcedVariantKey must reference an existing variant");
+            }
         }
         variants.fields().forEachRemaining(entry -> {
             if (!matchesType(entry.getValue(), type)) {

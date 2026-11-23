@@ -55,6 +55,12 @@ final class Evaluator {
                     variant(snapshot, flag, flag.path("offVariant").asText(), "DISABLED", ""));
         }
 
+        if (flag.has("forcedVariantKey")) {
+            Resolution result = variant(snapshot, flag, flag.path("forcedVariantKey").asText(), "STATIC", "");
+            if (result.errorCode().isEmpty()) result.metadata().put("gfeature.override", true);
+            return remember(memo, flagKey, result);
+        }
+
         visiting.add(flagKey);
         try {
             for (JsonNode prerequisite : flag.path("prerequisites")) {
@@ -79,24 +85,24 @@ final class Evaluator {
                 }
             }
 
+            String targetingKey = context.get("targetingKey") instanceof String key ? key : "";
             for (JsonNode rule : flag.path("rules")) {
                 if (!Matcher.window(rule.get("timeWindow"), now)) continue;
                 String segmentKey = rule.path("segment").asText();
                 if (!segmentKey.isEmpty()
                         && !segmentMemo.computeIfAbsent(segmentKey, key -> Matcher.segment(
                                 snapshot.path("segments").path(key), context))) continue;
-                if (!Matcher.conditions(rule.path("conditions"), context)) continue;
+                if (!Matcher.ruleMatches(rule, context)) continue;
+                if (!Matcher.inRollout(flagKey, targetingKey, rule.path("matchTrafficBps").asInt(10000))) continue;
                 if (rule.hasNonNull("serve")) {
                     return remember(memo, flagKey,
                             variant(snapshot, flag, rule.path("serve").path("variant").asText(),
                                     "TARGETING_MATCH", rule.path("id").asText()));
                 }
                 JsonNode percentage = rule.path("percentage");
-                Object targetingKey = context.get("targetingKey");
-                if (percentage.isArray() && !percentage.isEmpty()
-                        && targetingKey instanceof String key && !key.isEmpty()) {
+                if (percentage.isArray() && !percentage.isEmpty() && !targetingKey.isEmpty()) {
                     return remember(memo, flagKey,
-                            variant(snapshot, flag, Matcher.split(flagKey, key, percentage),
+                            variant(snapshot, flag, Matcher.split(flagKey, targetingKey, percentage),
                                     "SPLIT", rule.path("id").asText()));
                 }
             }
