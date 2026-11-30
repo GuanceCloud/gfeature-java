@@ -12,9 +12,7 @@ import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
-import java.security.PublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.X509EncodedKeySpec;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
@@ -74,29 +72,22 @@ class ConformanceTest {
     }
 
     @Test
-    void signedSnapshotCacheSerializationPreservesOriginalDocument() throws Exception {
-        ObjectNode vector = TestData.read("testdata/integrity-v1/cache-roundtrip.json");
-        byte[] raw = Base64.getDecoder().decode(vector.path("publicKeyBase64").asText());
-        byte[] prefix = java.util.HexFormat.of().parseHex("302a300506032b6570032100");
-        byte[] encoded = Arrays.copyOf(prefix, prefix.length + raw.length);
-        System.arraycopy(raw, 0, encoded, prefix.length, raw.length);
-        PublicKey publicKey = KeyFactory.getInstance("Ed25519")
-                .generatePublic(new X509EncodedKeySpec(encoded));
-        Map<String, PublicKey> trusted = Map.of(vector.path("keyId").asText(), publicKey);
+    void checksumSnapshotCacheSerializationPreservesOriginalDocument() throws Exception {
+        ObjectNode vector = TestData.read("testdata/integrity-v1/checksum-roundtrip.json");
         Snapshot snapshot = Snapshot.fromNode((ObjectNode) vector.path("snapshot"));
-        snapshot.verifyIntegrity(trusted, true);
+        snapshot.verifyIntegrity(Map.of(), false);
         byte[] payload = snapshot.toJson();
         ObjectNode serialized = JsonSupport.parseObject(payload);
         assertEquals(0, serialized.path("segments").size());
         assertEquals(0, serialized.path("flags").path("enabled").path("rules").size());
-        Snapshot.fromJson(payload).verifyIntegrity(trusted, true);
+        Snapshot.fromJson(payload).verifyIntegrity(Map.of(), false);
     }
 
     @Test
     void signatureVerificationRejectsTampering() throws Exception {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         Snapshot sealed = TestData.evaluatorSnapshot().seal("generated", pair.getPrivate());
-        sealed.verifyIntegrity(Map.of("generated", pair.getPublic()), true);
+        assertThrows(IllegalArgumentException.class, () -> sealed.verifyIntegrity(Map.of("generated", pair.getPublic()), true));
 
         ObjectNode tamperedData = sealed.root().deepCopy();
         tamperedData.put("revision", sealed.revision() + 1);

@@ -2,11 +2,11 @@
 
 Java 17+ server-side OpenFeature Provider for GFeature.
 
-For an existing Maven application, clone the Java SDK from GitHub and install
+Stable releases start at `0.3.0`. Once its GitHub tag is available, clone the tagged source and install
 its JAR and POM into your local Maven repository.
 
 ```sh
-git clone --depth 1 git@github.com:GuanceCloud/gfeature-java.git
+git clone --depth 1 --branch v0.3.0 git@github.com:GuanceCloud/gfeature-java.git
 cd gfeature-java
 mvn -DskipTests install
 mvn -q help:evaluate -Dexpression=project.version -DforceStdout
@@ -20,6 +20,103 @@ example below uses the SDK checkout directly.
 - [Connect Java to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
+## Send metrics to the gfeature measurement
+
+For both local snapshot and remote OFREP evaluation, set these variables before
+starting the application. Use your DataKit HTTP writer and your application service name.
+
+```sh
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
+export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+```
+
+Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+
+From the Java SDK directory containing `pom.xml`, prepare the runtime classpath for the [Java example](examples/ReadFlag.java) using JDK 17 or later.
+
+```sh
+mvn -q -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
+```
+
+```sh
+GFEATURE_MODE=local_snapshot java -cp 'target/classes:target/dependency/*' examples/ReadFlag.java
+GFEATURE_MODE=remote_ofrep java -cp 'target/classes:target/dependency/*' examples/ReadFlag.java
+```
+
+Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+
+In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
+time window. Filter on `service` and `gfeature_outcome=success`, then group by
+`feature_flag_result_variant`. Each point contains the increment for that
+interval. Duration fields use milliseconds and include cumulative buckets.
+
+The SDK flushes about ten seconds after the first sample in a window and at
+provider shutdown. Close the provider before exiting a short-lived process.
+
+The default `otel` mode delegates metrics to your application's OpenTelemetry
+provider. With DataKit's default OTLP mapping, select `otel_service` for that
+mode and for data collected before switching. Traces use your application's
+OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
+and switch the dashboard back at the same time.
+
+## Local and remote evaluation
+
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+`GFEATURE_*` connection settings. For a published flag, set the following in your application
+shell and substitute its Boolean flag key in the example.
+
+```sh
+export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
+export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
+export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
+export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+```
+
+From the SDK directory containing `pom.xml`, prepare the runtime classpath and save
+the following as `ReadFlag.java` in that directory. Use JDK 17 or later.
+
+```sh
+mvn -q -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
+```
+
+```java
+import dev.openfeature.sdk.ImmutableContext;
+import dev.openfeature.sdk.OpenFeatureAPI;
+import dev.openfeature.sdk.Value;
+import io.gfeature.sdk.GFeatureConfig;
+import io.gfeature.sdk.GFeatureProvider;
+import java.util.Map;
+
+class ReadFlag {
+    public static void main(String[] args) {
+        var api = OpenFeatureAPI.createIsolated();
+        try {
+            api.setProviderAndWait(new GFeatureProvider(GFeatureConfig.fromEnvironment()));
+            var context = new ImmutableContext("user-42", Map.of("plan", new Value("pro")));
+            var result = api.getClient().getBooleanDetails("demo.enabled", false, context);
+            System.out.printf("%s / %s / %s%n", result.getValue(), result.getVariant(), result.getReason());
+        } finally {
+            api.shutdown();
+        }
+    }
+}
+```
+
+**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
+
+```sh
+GFEATURE_MODE=local_snapshot java -cp 'target/classes:target/dependency/*' ReadFlag.java
+```
+
+**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
+
+```sh
+GFEATURE_MODE=remote_ofrep java -cp 'target/classes:target/dependency/*' ReadFlag.java
+```
+
+With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
+
 ## Primary and backup providers
 
 Register `new GFeatureMultiProvider(primaryConfig, backupConfig)` with
@@ -30,7 +127,7 @@ tracking handler. With no handler, the first ready child records the SDK metric.
 
 ## Beacon and OpenTelemetry
 
-**Connecting GFeature to Guance requires OpenTelemetry export to DataKit.**
+**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
 Initialize the OpenTelemetry SDK before registering the GFeature Provider.
 The first example starts the SDK in application code and configures both
 exporters through environment variables.
@@ -292,7 +389,7 @@ an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
 For evaluation counts per flag and variant, group by the extracted tags
 `feature_flag_key` and `feature_flag_result_variant` when they are available.
 DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
@@ -311,14 +408,21 @@ polling, ETag, cache/stale fallback, and manual refresh. `Mode.REMOTE_OFREP`
 delegates each evaluation to the center and performs a startup health check by
 default.
 
+The local provider can serve a recently verified snapshot during transient
+errors such as HTTP 429 and 5xx. A permanent snapshot response, including
+HTTP 401, 403, and a regular 404, blocks that snapshot and invalidates its local
+cache. HTTP 404 with `VIEW_EMPTY` establishes an empty view at the reported
+revision. With a cache directory, the provider persists this state across
+restarts and accepts a non-empty view only at a newer revision.
+
 Every top-level context, object default, and snapshot JSON graph is limited to
 100,000 logical value nodes and 128 levels. The limit is checked before copying
 or serialization, so cyclic or heavily shared caller-owned graphs fail closed.
 
 ### Integrity
 
-Use `trustedSigningKeys` plus `requireSignedSnapshots(true)` to require Ed25519
-signatures. Snapshot checksum verification always uses RFC 8785 JCS and SHA-256.
+The local Provider verifies RFC 8785 JCS/SHA-256 on network and cache reads.
+The SDK accepts checksum-only delivery. Signed snapshots, nonempty trust bundles and attempts to enable Ed25519 verification are rejected.
 
 For rollback protection outside the replaceable cache, pass an application
 implementation with `.snapshotRevisionGuard(durableGuard)`. Its

@@ -72,7 +72,7 @@ class ProviderTest {
     @Test
     void multiProviderStartsAndTracksWithEitherChildOffline() throws Exception {
         var snapshotRequests = new LinkedBlockingQueue<Boolean>();
-        var snapshot = TestData.evaluatorSnapshot().toJson();
+        var snapshot = TestData.evaluatorSnapshot().checksum().toJson();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/healthz", exchange -> {
             exchange.sendResponseHeaders(503, -1);

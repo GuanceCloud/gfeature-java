@@ -47,17 +47,14 @@ class CacheStoreTest {
     }
 
     @Test
-    void newlyTrustedSignedCandidateRepairsUntrustedCache(@TempDir Path cacheDir) throws Exception {
-        CacheStore store = new CacheStore(signedConfig(cacheDir));
+    void checksumCandidateReplacesLegacySignedCache(@TempDir Path cacheDir) throws Exception {
+        CacheStore store = new CacheStore(config(cacheDir));
         Path cache = cacheDir.resolve("conformance-test.json");
-        Files.write(cache, snapshot(3, 3).toJson());
         var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
-        var trusted = Map.of("primary", keys.getPublic());
-
-        assertThrows(IllegalArgumentException.class, () -> store.load(trusted));
-        store.save(snapshot(4, 4).seal("primary", keys.getPrivate()), trusted);
-
-        assertEquals(4, store.load(trusted).snapshot().revision());
+        Files.write(cache, snapshot(3, 3).seal("primary", keys.getPrivate()).toJson());
+        assertThrows(IllegalArgumentException.class, () -> store.load(Map.of()));
+        store.save(snapshot(4, 4), Map.of());
+        assertEquals(4, store.load(Map.of()).snapshot().revision());
     }
 
     @Test
@@ -106,6 +103,50 @@ class CacheStoreTest {
     }
 
     @Test
+    void readOnlyCacheHonorsBarrierWithoutChangingDirectoryPermissions(@TempDir Path cacheDir) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.getFileStore(cacheDir).supportsFileAttributeView("posix"));
+        var store = new CacheStore(config(cacheDir));
+        store.save(snapshot(7, 7), Map.of());
+        var original = Files.getPosixFilePermissions(cacheDir);
+        var readOnly = java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x");
+        Path cached = cacheDir.resolve("conformance-test.json");
+        byte[] payload = Files.readAllBytes(cached);
+        try {
+            Files.setPosixFilePermissions(cacheDir, readOnly);
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(cacheDir));
+            assertEquals(7, store.load(Map.of()).snapshot().revision());
+            assertThrows(IllegalStateException.class, () -> store.save(snapshot(8, 8), Map.of()));
+            assertEquals(readOnly, Files.getPosixFilePermissions(cacheDir));
+
+            Files.setPosixFilePermissions(cacheDir, original);
+            var denied = store.invalidate(store.barrier(), CacheStore.Mode.BLOCKED, 0, Map.of());
+            Files.write(cached, payload);
+            Files.setPosixFilePermissions(cacheDir, readOnly);
+            assertEquals(denied, store.barrier());
+            assertNull(store.load(Map.of()));
+        } finally {
+            Files.setPosixFilePermissions(cacheDir, original);
+        }
+    }
+
+    @Test
+    void responseFromBeforeInvalidationCannotRewriteCache(@TempDir Path cacheDir) throws Exception {
+        var first = new CacheStore(config(cacheDir));
+        var other = new CacheStore(config(cacheDir));
+        first.save(snapshot(7, 7), Map.of());
+        var requested = first.barrier();
+        var invalidated = other.invalidate(requested, CacheStore.Mode.EMPTY, 8, Map.of());
+
+        assertThrows(CacheStore.BarrierChanged.class, () -> first.save(snapshot(9, 9), Map.of(), requested));
+        assertThrows(IllegalStateException.class, () -> first.save(snapshot(8, 8), Map.of(), invalidated));
+        assertNull(first.load(Map.of()));
+
+        first.save(snapshot(9, 9), Map.of(), first.barrier());
+        assertEquals(9, other.load(Map.of()).snapshot().revision());
+        assertEquals(8, other.barrier().emptyRevision());
+    }
+
+    @Test
     void scopesWithIdenticalLegacyNamesRetainIndependentRevisions(@TempDir Path cacheDir) throws Exception {
         var first = GFeatureConfig.builder().project("sales-eu").environment("prod").cacheDir(cacheDir).build();
         var second = GFeatureConfig.builder().project("sales").environment("eu-prod").cacheDir(cacheDir).build();
@@ -113,7 +154,7 @@ class CacheStoreTest {
         for (var config : java.util.List.of(first, second)) {
             ObjectNode data = snapshot(++revision, 1).root().deepCopy();
             data.put("project", config.project()).put("environment", config.environment());
-            new CacheStore(config).save(Snapshot.fromNode(data), Map.of());
+            new CacheStore(config).save(Snapshot.fromNode(data).checksum(), Map.of());
         }
         assertEquals(1, new CacheStore(first).load(Map.of()).snapshot().revision());
         assertEquals(2, new CacheStore(second).load(Map.of()).snapshot().revision());
@@ -135,12 +176,6 @@ class CacheStoreTest {
                 .telemetry(TelemetryConfig.disabledConfig()).build();
     }
 
-    private static GFeatureConfig signedConfig(Path cacheDir) {
-        return GFeatureConfig.builder()
-                .project("conformance").environment("test").cacheDir(cacheDir)
-                .requireSignedSnapshots(true)
-                .telemetry(TelemetryConfig.disabledConfig()).build();
-    }
 
     private static Snapshot snapshot(long revision, int value) throws IOException {
         ObjectNode data = TestData.evaluatorSnapshot().root().deepCopy();
@@ -148,12 +183,12 @@ class CacheStoreTest {
         ObjectNode disabled = (ObjectNode) data.path("flags").path("disabled");
         disabled.put("offVariant", "one");
         ((ObjectNode) disabled.path("variants")).put("one", value);
-        return Snapshot.fromNode(data);
+        return Snapshot.fromNode(data).checksum();
     }
 
     private static Snapshot snapshotFor(String project, long revision) throws IOException {
         ObjectNode data = TestData.evaluatorSnapshot().root().deepCopy();
         data.put("project", project).put("revision", revision).put("etag", "snapshot-" + revision);
-        return Snapshot.fromNode(data);
+        return Snapshot.fromNode(data).checksum();
     }
 }

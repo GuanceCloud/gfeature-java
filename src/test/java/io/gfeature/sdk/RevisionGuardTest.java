@@ -102,6 +102,6 @@ class RevisionGuardTest {
         ObjectNode disabled = (ObjectNode) data.path("flags").path("disabled");
         disabled.put("offVariant", "one");
         ((ObjectNode) disabled.path("variants")).put("one", value);
-        return Snapshot.fromNode(data);
+        return Snapshot.fromNode(data).checksum();
     }
 }

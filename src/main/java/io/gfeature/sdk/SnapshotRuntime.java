@@ -7,6 +7,7 @@ import java.net.URI;
 import java.security.PublicKey;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
@@ -35,6 +36,10 @@ final class SnapshotRuntime {
     private Instant lastRefresh;
     private SnapshotSource source = SnapshotSource.NONE;
     private boolean stale;
+    private boolean empty;
+    private long emptyRevision;
+    private volatile CacheStore.Barrier cacheBarrier = CacheStore.OPEN;
+    private long deliveryGeneration;
     private String lastError = "";
     private Instant lastErrorAt;
     private String lastErrorOperation = "";
@@ -53,7 +58,8 @@ final class SnapshotRuntime {
         this.trustedKeys = config.trustedSigningKeys();
         if (config.initialSnapshot() != null) {
             Snapshot initial = config.initialSnapshot();
-            verifySnapshot(initial, trustedKeys);
+            initial.verifyIntegrity(trustedKeys, config.requireSignedSnapshots());
+            verifyScope(initial);
             snapshot = initial;
             loadedAt = Instant.now();
             source = SnapshotSource.INITIAL;
@@ -71,19 +77,25 @@ final class SnapshotRuntime {
                 initialized = true;
                 return false;
             }
-            Snapshot initial = currentSnapshot();
-            if (initial != null) guardSnapshot(initial);
-            loadCache();
+            refreshLock.lock();
+            try {
+                synchronizeCacheBarrier();
+                Snapshot initial = currentSnapshot();
+                if (initial != null) guardSnapshot(initial);
+                loadCache();
+            } finally {
+                refreshLock.unlock();
+            }
             if (config.endpoint() != null) {
                 try {
                     refresh(false);
                 } catch (RuntimeException error) {
-                    if (currentSnapshot() == null) {
+                    if (!hasUsableView()) {
                         throw new IllegalStateException("initial snapshot refresh failed: " + error.getMessage(), error);
                     }
                 }
             }
-            if (currentSnapshot() == null) throw new IllegalStateException("no valid snapshot is available");
+            if (!hasUsableView()) throw new IllegalStateException("no valid snapshot is available");
             synchronized (stateLock) {
                 if (lastRefresh == null) lastRefresh = loadedAt == null ? Instant.now() : loadedAt;
                 if (config.endpoint() == null && source == SnapshotSource.CACHE) {
@@ -139,12 +151,14 @@ final class SnapshotRuntime {
             try {
                 if (closed) throw new IllegalStateException("provider is shut down");
                 fetchSnapshot(emitEvents);
+            } catch (RuntimeException error) {
+                if (!(error instanceof CacheStore.BarrierChanged)) markRefreshFailure(error, emitEvents);
+                throw error;
             } finally {
                 refreshLock.unlock();
             }
         } catch (RuntimeException error) {
             failure = error;
-            markRefreshFailure(error, emitEvents);
             throw error;
         } finally {
             operation.finish(failure);
@@ -167,12 +181,29 @@ final class SnapshotRuntime {
         Instant loaded;
         Instant refreshed;
         boolean isStale;
+        boolean isEmpty;
+        CacheStore.Barrier expected;
         synchronized (stateLock) {
             current = snapshot;
             loaded = loadedAt;
             refreshed = lastRefresh;
             isStale = stale;
+            isEmpty = empty;
+            expected = cacheBarrier;
         }
+        try {
+            CacheStore.Barrier durable = cache.barrier();
+            if (!expected.equals(durable) && config.cacheDir() != null) {
+                if (durable.mode() == CacheStore.Mode.EMPTY
+                        && (current == null || durable.emptyRevision() > current.revision())) {
+                    return Resolution.error(defaultValue, "FLAG_NOT_FOUND", "published snapshot view is empty");
+                }
+                return Resolution.error(defaultValue, "PROVIDER_NOT_READY", "snapshot cache was invalidated");
+            }
+        } catch (RuntimeException error) {
+            return Resolution.error(defaultValue, "PROVIDER_NOT_READY", "snapshot cache state is unavailable");
+        }
+        if (isEmpty) return Resolution.error(defaultValue, "FLAG_NOT_FOUND", "published snapshot view is empty");
         if (current == null) {
             return Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider has no usable snapshot");
         }
@@ -195,10 +226,12 @@ final class SnapshotRuntime {
             ProviderStatus status = ProviderStatus.NOT_READY;
             if (stopping) status = ProviderStatus.STOPPING;
             else if (initialized && stale) status = ProviderStatus.STALE;
-            else if (initialized) status = ProviderStatus.READY;
+            else if (initialized && (snapshot != null || empty || config.mode() == Mode.REMOTE_OFREP)) {
+                status = ProviderStatus.READY;
+            }
             return new Diagnostics(
                     status, config.mode(), config.project(), config.environment(),
-                    snapshot == null ? 0 : snapshot.revision(), snapshot == null ? "" : snapshot.etag(),
+                    snapshot == null ? (empty ? emptyRevision : 0) : snapshot.revision(), snapshot == null ? "" : snapshot.etag(),
                     source, loadedAt, lastRefresh, lastError, lastErrorAt, lastErrorOperation,
                     sseConnected, lastSseEvent);
         }
@@ -206,22 +239,13 @@ final class SnapshotRuntime {
 
     void updateTrustedSigningKeys(Map<String, PublicKey> keys) {
         if (closed) throw new IllegalStateException("provider is shut down");
-        Map<String, PublicKey> candidate = keys == null ? Map.of() : Map.copyOf(keys);
-        candidate.forEach((key, value) -> {
-            if (key.isBlank() || value == null) throw new IllegalArgumentException("trusted signing key is invalid");
-        });
-        refreshLock.lock();
-        try {
-            if (closed) throw new IllegalStateException("provider is shut down");
-            Snapshot current = currentSnapshot();
-            if (current != null) current.verifyIntegrity(candidate, config.requireSignedSnapshots());
-            synchronized (stateLock) { trustedKeys = candidate; }
-        } finally {
-            refreshLock.unlock();
-        }
+        throw new UnsupportedOperationException("snapshot signing is disabled");
     }
 
     private void fetchSnapshot(boolean emitEvents) {
+        synchronizeCacheBarrier();
+        CacheStore.Barrier requestBarrier = cacheBarrier;
+        long requestGeneration = deliveryGeneration;
         Snapshot current = currentSnapshot();
         Map<String, String> headers = current != null && !current.etag().isEmpty()
                 ? Map.of("If-None-Match", current.etag()) : Map.of();
@@ -229,20 +253,41 @@ final class SnapshotRuntime {
                 : UriPaths.append(config.endpoint(), "/api/v1/runtime/projects/"
                 + UriPaths.segment(config.project()) + "/environments/"
                 + UriPaths.segment(config.environment()) + "/snapshot");
-        HttpResponseData response = transport.request("GET", uri, null, headers);
+        HttpResponseData response = transport.snapshot(uri, headers);
         if (closed) throw new IllegalStateException("provider is shut down");
+        requireCurrentRequest(requestBarrier, requestGeneration);
+        String responseETag = response.headers().firstValue("ETag").orElse("");
         if (response.status() == 304) {
-            if (current == null) throw new IllegalStateException("snapshot endpoint returned 304 without a current snapshot");
+            if (headers.isEmpty() || (!responseETag.isEmpty() && !responseETag.equals(current.etag()))) {
+                throw new IllegalStateException("snapshot endpoint returned 304 without a matching conditional request");
+            }
+            deliveryGeneration++;
             markRefreshSuccess(current.revision(), emitEvents);
             return;
         }
         if (response.status() != 200) {
-            throw new IllegalStateException("snapshot endpoint returned HTTP " + response.status());
+            long emptyViewRevision = emptyViewRevision(response);
+            if (emptyViewRevision > 0) {
+                applyEmptyView(current, emptyViewRevision, emitEvents);
+                return;
+            }
+            IllegalStateException failure = new IllegalStateException("snapshot endpoint returned HTTP " + response.status());
+            if (response.status() < 500 && response.status() != 408 && response.status() != 429) {
+                blockSnapshot(failure);
+            }
+            throw failure;
         }
         Snapshot candidate = Snapshot.fromJson(response.body());
+        if (!responseETag.isEmpty() && !responseETag.equals(candidate.etag())) {
+            throw new IllegalStateException("snapshot response ETag does not match the signed document");
+        }
+        if (candidate.revision() <= emptyRevision) {
+            throw new IllegalStateException("snapshot is at or below the confirmed empty-view revision");
+        }
         Map<String, PublicKey> keys;
         synchronized (stateLock) { keys = trustedKeys; }
-        verifySnapshot(candidate, keys);
+        candidate.verifyDeliveredIntegrity(keys, config.requireSignedSnapshots());
+        verifyScope(candidate);
         if (current != null && candidate.revision() < current.revision()) {
             throw new IllegalStateException(
                     "snapshot revision regressed from " + current.revision() + " to " + candidate.revision());
@@ -252,12 +297,31 @@ final class SnapshotRuntime {
             throw new IllegalStateException("snapshot revision " + candidate.revision() + " changed immutable content");
         }
         guardSnapshot(candidate);
+        requireCurrentRequest(requestBarrier, requestGeneration);
+        synchronized (stateLock) {
+            if (keys != trustedKeys) {
+                keys = trustedKeys;
+                candidate.verifyDeliveredIntegrity(keys, config.requireSignedSnapshots());
+            }
+        }
+        try {
+            cacheBarrier = cache.save(candidate, keys, requestBarrier);
+        } catch (CacheStore.BarrierChanged error) {
+            synchronizeCacheBarrier();
+            throw error;
+        } catch (RuntimeException error) {
+            logger.log(Level.WARNING, "gfeature cache write failed", error);
+        }
         Snapshot previous;
         boolean wasStale;
+        boolean wasEmpty;
+        deliveryGeneration++;
         synchronized (stateLock) {
             previous = snapshot;
-            wasStale = stale;
+            wasStale = stale || snapshot == null;
+            wasEmpty = empty;
             snapshot = candidate;
+            empty = false;
             loadedAt = Instant.now();
             lastRefresh = loadedAt;
             stale = false;
@@ -267,24 +331,154 @@ final class SnapshotRuntime {
         if (emitEvents && wasStale) events.ready(candidate.revision());
         if (emitEvents && previous != null && previous.revision() != candidate.revision()) {
             events.changed(RevisionUtils.changedFlags(previous, candidate), candidate.revision());
+        } else if (emitEvents && wasEmpty) {
+            events.changed(sortedFlagKeys(candidate), candidate.revision());
         }
+    }
+
+    private static long emptyViewRevision(HttpResponseData response) {
+        if (response.status() != 404 || response.body().length > 4096) return 0;
         try {
-            cache.save(candidate, keys);
-        } catch (RuntimeException error) {
-            logger.log(Level.WARNING, "gfeature cache write failed", error);
+            var body = JsonSupport.parseObject(response.body());
+            var revision = body.path("metadata").path("revision");
+            if ("VIEW_EMPTY".equals(body.path("errorCode").textValue()) && revision.isIntegralNumber()
+                    && revision.asLong() >= 1 && revision.asLong() <= SnapshotValidator.MAX_SAFE_INTEGER) {
+                return revision.asLong();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // A malformed response remains an ordinary permanent 404.
         }
+        return 0;
+    }
+
+    private void applyEmptyView(Snapshot current, long revision, boolean emitEvents) {
+        if (revision < emptyRevision || (current != null && revision <= current.revision())) {
+            throw new IllegalStateException("empty view revision is older than or conflicts with an applied snapshot");
+        }
+        boolean recover;
+        deliveryGeneration++;
+        synchronized (stateLock) {
+            recover = stale || (snapshot == null && !empty);
+            clearSnapshotLocked();
+            emptyRevision = revision;
+        }
+        if (cacheBarrier.mode() != CacheStore.Mode.EMPTY || revision != cacheBarrier.emptyRevision()) {
+            try {
+                cacheBarrier = cache.invalidate(cacheBarrier, CacheStore.Mode.EMPTY, revision, trustedKeys);
+            } catch (CacheStore.BarrierChanged error) {
+                synchronizeCacheBarrier();
+                throw error;
+            }
+        }
+        synchronized (stateLock) {
+            empty = true;
+            lastRefresh = Instant.now();
+            source = SnapshotSource.ENDPOINT;
+            clearErrorLocked("refresh");
+        }
+        if (emitEvents && recover) events.ready(revision);
+        if (emitEvents && current != null) {
+            events.changed(sortedFlagKeys(current), revision);
+        }
+    }
+
+    private static List<String> sortedFlagKeys(Snapshot value) {
+        var keys = new ArrayList<String>();
+        value.root().path("flags").fieldNames().forEachRemaining(keys::add);
+        keys.sort(String::compareTo);
+        return keys;
+    }
+
+    private void blockSnapshot(RuntimeException failure) {
+        deliveryGeneration++;
+        synchronized (stateLock) { clearSnapshotLocked(); }
+        if (cacheBarrier.mode() == CacheStore.Mode.BLOCKED) return;
+        try {
+            cacheBarrier = cache.invalidate(cacheBarrier, CacheStore.Mode.BLOCKED, 0, trustedKeys);
+        } catch (RuntimeException error) {
+            failure.addSuppressed(error);
+        }
+    }
+
+    private void requireCurrentRequest(CacheStore.Barrier barrier, long generation) {
+        synchronizeCacheBarrier();
+        if (generation != deliveryGeneration || !barrier.equals(cacheBarrier)) {
+            throw new CacheStore.BarrierChanged();
+        }
+    }
+
+    long streamGeneration() {
+        refreshLock.lock();
+        try { return deliveryGeneration; }
+        finally { refreshLock.unlock(); }
+    }
+
+    void rejectStreamAuthorization(long generation, int status) {
+        refreshLock.lock();
+        try {
+            if (closed) return;
+            synchronizeCacheBarrier();
+            if (generation != deliveryGeneration) return;
+            var failure = new IllegalStateException("SSE endpoint returned HTTP " + status);
+            blockSnapshot(failure);
+            markRefreshFailure(failure, true);
+        } finally {
+            refreshLock.unlock();
+        }
+        if (!closed) refresh();
+    }
+
+    private void synchronizeCacheBarrier() {
+        if (config.cacheDir() == null) return;
+        CacheStore.Barrier next;
+        try {
+            next = cache.barrier();
+            if (next.emptyRevision() < cacheBarrier.emptyRevision()
+                    || (!cacheBarrier.generation().isEmpty() && next.generation().isEmpty())) {
+                throw new IllegalStateException("snapshot cache invalidation disappeared");
+            }
+        } catch (RuntimeException error) {
+            synchronized (stateLock) { clearSnapshotLocked(); }
+            throw error;
+        }
+        if (next.equals(cacheBarrier)) return;
+        deliveryGeneration++;
+        synchronized (stateLock) {
+            cacheBarrier = next;
+            clearSnapshotLocked();
+            empty = next.mode() == CacheStore.Mode.EMPTY && next.emptyRevision() >= emptyRevision;
+            emptyRevision = Math.max(emptyRevision, next.emptyRevision());
+            if (empty) source = SnapshotSource.CACHE;
+        }
+    }
+
+    private void clearSnapshotLocked() {
+        snapshot = null;
+        loadedAt = null;
+        stale = false;
+        empty = false;
+        source = SnapshotSource.NONE;
+    }
+
+    private boolean hasUsableView() {
+        synchronized (stateLock) { return snapshot != null || empty; }
     }
 
     private void loadCache() {
         refreshLock.lock();
         try {
+            CacheStore.Barrier barrier = cacheBarrier;
+            long generation = deliveryGeneration;
             CacheStore.Entry entry = cache.load(trustedKeys);
             if (entry == null) return;
             if (currentSnapshot() != null && currentSnapshot().revision() >= entry.snapshot().revision()) return;
             guardSnapshot(entry.snapshot());
+            requireCurrentRequest(barrier, generation);
             synchronized (stateLock) {
                 if (snapshot != null && snapshot.revision() >= entry.snapshot().revision()) return;
+                deliveryGeneration++;
                 snapshot = entry.snapshot();
+                empty = false;
                 loadedAt = entry.modifiedAt();
                 source = SnapshotSource.CACHE;
             }
@@ -295,8 +489,7 @@ final class SnapshotRuntime {
         }
     }
 
-    private void verifySnapshot(Snapshot value, Map<String, PublicKey> keys) {
-        value.verifyIntegrity(keys, config.requireSignedSnapshots());
+    private void verifyScope(Snapshot value) {
         if (!value.project().equals(config.project()) || !value.environment().equals(config.environment())) {
             throw new IllegalArgumentException("snapshot scope is " + value.project() + "/" + value.environment()
                     + ", want " + config.project() + "/" + config.environment());

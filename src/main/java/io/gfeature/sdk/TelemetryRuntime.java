@@ -4,8 +4,6 @@ import dev.openfeature.sdk.ProviderEvaluation;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
-import io.opentelemetry.api.metrics.DoubleHistogram;
-import io.opentelemetry.api.metrics.LongCounter;
 import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.metrics.MeterProvider;
 import io.opentelemetry.api.trace.Span;
@@ -18,19 +16,23 @@ import io.opentelemetry.context.Scope;
 final class TelemetryRuntime {
     static final String INSTRUMENTATION_NAME = "io.gfeature.sdk";
 
+    private interface Counter { void add(long value, Attributes attributes); }
+    private interface Histogram { void record(double value, Attributes attributes); }
+
+    private final DataKitMetrics direct;
     private final boolean enabled;
     private final Attributes base;
     private final Tracer tracer;
-    private final LongCounter evaluations;
-    private final DoubleHistogram evaluationDuration;
-    private final LongCounter refreshes;
-    private final DoubleHistogram refreshDuration;
-    private final LongCounter healthChecks;
-    private final DoubleHistogram healthDuration;
-    private final LongCounter sseConnections;
-    private final LongCounter sseEvents;
-    private final LongCounter hookInvocations;
-    private final LongCounter trackingEvents;
+    private final Counter evaluations;
+    private final Histogram evaluationDuration;
+    private final Counter refreshes;
+    private final Histogram refreshDuration;
+    private final Counter healthChecks;
+    private final Histogram healthDuration;
+    private final Counter sseConnections;
+    private final Counter sseEvents;
+    private final Counter hookInvocations;
+    private final Counter trackingEvents;
 
     TelemetryRuntime(GFeatureConfig config) {
         enabled = !config.telemetry().disabled();
@@ -40,6 +42,8 @@ final class TelemetryRuntime {
                 .put("gfeature.mode", config.mode().wireValue())
                 .put("feature_flag.provider.name", "gfeature")
                 .build();
+        direct = enabled ? DataKitMetrics.configured(System.getenv("GFEATURE_METRICS_EXPORTER"),
+                System.getenv("GFEATURE_DATAKIT_METRICS_ENDPOINT")) : null;
         if (!enabled) {
             tracer = null;
             evaluations = refreshes = healthChecks = sseConnections = sseEvents = hookInvocations = trackingEvents = null;
@@ -51,18 +55,33 @@ final class TelemetryRuntime {
         MeterProvider meterProvider = config.telemetry().meterProvider() == null
                 ? GlobalOpenTelemetry.get().getMeterProvider() : config.telemetry().meterProvider();
         tracer = tracerProvider.get(INSTRUMENTATION_NAME);
-        Meter meter = meterProvider.get(INSTRUMENTATION_NAME);
-        evaluations = meter.counterBuilder("gfeature.evaluations")
-                .setDescription("Feature flag evaluations").build();
-        evaluationDuration = meter.histogramBuilder("gfeature.evaluation.duration").setUnit("ms").build();
-        refreshes = meter.counterBuilder("gfeature.snapshot.refreshes").build();
-        refreshDuration = meter.histogramBuilder("gfeature.snapshot.refresh.duration").setUnit("ms").build();
-        healthChecks = meter.counterBuilder("gfeature.center.health_checks").build();
-        healthDuration = meter.histogramBuilder("gfeature.center.health_check.duration").setUnit("ms").build();
-        sseConnections = meter.counterBuilder("gfeature.sse.connections").build();
-        sseEvents = meter.counterBuilder("gfeature.sse.events").build();
-        hookInvocations = meter.counterBuilder("gfeature.hook.invocations").build();
-        trackingEvents = meter.counterBuilder("gfeature.tracking.events").build();
+        Meter meter = direct == null ? meterProvider.get(INSTRUMENTATION_NAME) : null;
+        evaluations = counter(meter, "gfeature.evaluations");
+        evaluationDuration = histogram(meter, "gfeature.evaluation.duration");
+        refreshes = counter(meter, "gfeature.snapshot.refreshes");
+        refreshDuration = histogram(meter, "gfeature.snapshot.refresh.duration");
+        healthChecks = counter(meter, "gfeature.center.health_checks");
+        healthDuration = histogram(meter, "gfeature.center.health_check.duration");
+        sseConnections = counter(meter, "gfeature.sse.connections");
+        sseEvents = counter(meter, "gfeature.sse.events");
+        hookInvocations = counter(meter, "gfeature.hook.invocations");
+        trackingEvents = counter(meter, "gfeature.tracking.events");
+    }
+
+    private Counter counter(Meter meter, String name) {
+        if (direct != null) return (value, labels) -> direct.record(name, value, labels, false);
+        var builder = meter.counterBuilder(name);
+        if (name.equals("gfeature.evaluations")) builder.setDescription("Feature flag evaluations");
+        return builder.build()::add;
+    }
+
+    private Histogram histogram(Meter meter, String name) {
+        if (direct != null) return (value, labels) -> direct.record(name, value, labels, true);
+        return meter.histogramBuilder(name).setUnit("ms").build()::record;
+    }
+
+    void flushMetrics() {
+        if (direct != null) direct.flush();
     }
 
     boolean enabled() {
@@ -90,7 +109,8 @@ final class TelemetryRuntime {
 
     void recordSseEvent(String eventType) {
         if (!enabled) return;
-        Attributes attributes = attributes().put("gfeature.sse.event_type", eventType).build();
+        String label = "snapshot".equals(eventType) ? "snapshot" : "other";
+        Attributes attributes = attributes().put("gfeature.sse.event_type", label).build();
         sseEvents.add(1, attributes);
         Span.current().addEvent("gfeature.sse.event", attributes);
     }

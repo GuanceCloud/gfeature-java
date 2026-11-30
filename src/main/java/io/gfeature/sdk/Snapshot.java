@@ -63,7 +63,11 @@ public final class Snapshot {
     }
 
     public void verifyIntegrity(Map<String, PublicKey> trustedKeys, boolean requireSignature) {
-        Integrity.verify(this, trustedKeys, requireSignature);
+        Integrity.verify(this, trustedKeys, requireSignature, false);
+    }
+
+    void verifyDeliveredIntegrity(Map<String, PublicKey> trustedKeys, boolean requireSignature) {
+        Integrity.verify(this, trustedKeys, requireSignature, true);
     }
 
     public Snapshot seal(String keyId, PrivateKey privateKey) {

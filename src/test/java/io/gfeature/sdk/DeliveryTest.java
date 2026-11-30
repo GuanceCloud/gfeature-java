@@ -217,7 +217,7 @@ class DeliveryTest {
     void generatedTimePreventsFreshCacheMtimeFromExtendingStaleUse(@TempDir Path cacheDir) throws Exception {
         ObjectNode data = snapshot(1, "snapshot-1", 1).root().deepCopy();
         data.put("generatedAt", Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS).toString());
-        Files.write(cacheDir.resolve("conformance-test.json"), Snapshot.fromNode(data).toJson());
+        Files.write(cacheDir.resolve("conformance-test.json"), Snapshot.fromNode(data).checksum().toJson());
         GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
                 .project("conformance").environment("test").cacheDir(cacheDir)
                 .maxStale(Duration.ofSeconds(1))
@@ -241,7 +241,7 @@ class DeliveryTest {
             provider.initialize(ImmutableContext.EMPTY);
             ObjectNode candidate = snapshot(1, "changed-etag", 1).root().deepCopy();
             ((ObjectNode) candidate.path("flags")).remove("disabled");
-            current.set(Snapshot.fromNode(candidate).toJson());
+            current.set(Snapshot.fromNode(candidate).checksum().toJson());
             assertThrows(IllegalStateException.class, provider::refresh);
             assertEquals(ProviderStatus.STALE, provider.diagnostics().state());
             assertEquals(1, provider.diagnostics().revision());
@@ -250,7 +250,7 @@ class DeliveryTest {
             assertEquals("one", previous.getVariant());
 
             candidate.put("revision", 2).put("etag", "snapshot-2");
-            current.set(Snapshot.fromNode(candidate).toJson());
+            current.set(Snapshot.fromNode(candidate).checksum().toJson());
             provider.refresh();
             var removed = provider.getIntegerEvaluation("disabled", 99, ImmutableContext.EMPTY);
             assertEquals(99, removed.getValue());
@@ -268,7 +268,7 @@ class DeliveryTest {
         ObjectNode disabled = (ObjectNode) data.path("flags").path("disabled");
         disabled.put("offVariant", "one");
         ((ObjectNode) disabled.path("variants")).put("one", disabledValue);
-        return Snapshot.fromNode(data);
+        return Snapshot.fromNode(data).checksum();
     }
 
     private static GFeatureConfig localConfig(HttpServer server, Path cacheDir, boolean disableSse) {

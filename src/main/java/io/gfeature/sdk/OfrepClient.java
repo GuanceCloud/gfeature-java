@@ -36,6 +36,10 @@ final class OfrepClient {
     }
 
     Resolution evaluate(String flagKey, Object defaultValue, Map<String, Object> context) {
+        if (flagKey == null || flagKey.isEmpty() || ".".equals(flagKey) || "..".equals(flagKey)
+                || flagKey.indexOf('\r') >= 0 || flagKey.indexOf('\n') >= 0 || flagKey.indexOf('\0') >= 0) {
+            return Resolution.error(defaultValue, "FLAG_NOT_FOUND", "invalid flag key");
+        }
         URI uri = UriPaths.append(config.endpoint(), "/ofrep/v1/evaluate/flags/" + UriPaths.segment(flagKey));
         ObjectNode request = JsonSupport.MAPPER.createObjectNode();
         request.set("context", JsonSupport.MAPPER.valueToTree(context));
@@ -74,11 +78,13 @@ final class OfrepClient {
             return Resolution.error(defaultValue, errorCode,
                     result.path("errorDetails").asText());
         }
-        if (!flagKey.equals(result.path("key").asText())) {
+        JsonNode keyNode = result.get("key");
+        if (keyNode == null || !keyNode.isTextual() || !flagKey.equals(keyNode.textValue())) {
             return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation returned an invalid flag key");
         }
         Map<String, Object> metadata = metadata(result.get("metadata"));
-        String reason = result.path("reason").asText("");
+        JsonNode reasonNode = result.get("reason");
+        String reason = reasonNode != null && reasonNode.isTextual() ? reasonNode.textValue() : "";
         if (!result.has("value") && (result.hasNonNull("variant")
                 || !(reason.isEmpty() || reason.equals("DEFAULT") || reason.equals("UNKNOWN")))) {
             return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation selected a result without a value");
@@ -87,7 +93,7 @@ final class OfrepClient {
             return Resolution.error(defaultValue, "PARSE_ERROR", "remote value is not interoperable JSON");
         }
         Object value = result.has("value") ? JsonSupport.toJava(result.get("value")) : defaultValue;
-        return Resolution.success(value, textOrNull(result.get("variant")), result.path("reason").asText(), metadata);
+        return Resolution.success(value, textOrNull(result.get("variant")), reason.isEmpty() ? "UNKNOWN" : reason, metadata);
     }
 
     private static Map<String, Object> metadata(JsonNode value) {
@@ -103,6 +109,6 @@ final class OfrepClient {
     }
 
     private static String textOrNull(JsonNode value) {
-        return value == null || value.isNull() ? null : value.asText();
+        return value != null && value.isTextual() ? value.textValue() : null;
     }
 }

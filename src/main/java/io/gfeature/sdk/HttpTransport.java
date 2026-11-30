@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class HttpTransport {
     private static final TextMapSetter<HttpRequest.Builder> HEADER_SETTER =
@@ -33,6 +34,15 @@ final class HttpTransport {
     }
 
     HttpResponseData request(String method, URI uri, byte[] body, Map<String, String> extraHeaders) {
+        return request(method, uri, body, extraHeaders, false);
+    }
+
+    HttpResponseData snapshot(URI uri, Map<String, String> extraHeaders) {
+        return request("GET", uri, null, extraHeaders, true);
+    }
+
+    private HttpResponseData request(String method, URI uri, byte[] body, Map<String, String> extraHeaders,
+                                     boolean snapshot) {
         byte[] payload = body == null ? new byte[0] : body;
         if (payload.length > config.maxPayloadBytes()) {
             throw new IllegalArgumentException("request exceeds " + config.maxPayloadBytes() + " bytes");
@@ -44,21 +54,35 @@ final class HttpTransport {
             builder.header("Content-Type", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofByteArray(payload));
         }
-        var pending = client.sendAsync(builder.build(), ignored -> new BoundedBodySubscriber(config.maxPayloadBytes()));
+        var failureStatus = new AtomicReference<HttpResponse.ResponseInfo>();
+        var pending = client.sendAsync(builder.build(), response -> {
+            int status = response.statusCode();
+            if (!snapshot || status == 200 || status == 304) return new BoundedBodySubscriber(config.maxPayloadBytes());
+            failureStatus.set(response);
+            return status == 404 ? new BoundedBodySubscriber(Math.min(4096, config.maxPayloadBytes()))
+                    : HttpResponse.BodySubscribers.replacing(new byte[0]);
+        });
         try {
             var response = pending.get(config.timeout().toNanos(), TimeUnit.NANOSECONDS);
             return new HttpResponseData(response.statusCode(), response.headers(), response.body());
         } catch (TimeoutException error) {
             pending.cancel(true);
+            if (failureStatus.get() != null) return failedSnapshotResponse(failureStatus.get());
             throw new IllegalStateException("HTTP request timed out", new HttpTimeoutException("response deadline exceeded"));
         } catch (InterruptedException error) {
             pending.cancel(true);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("HTTP request interrupted", error);
         } catch (ExecutionException error) {
+            if (failureStatus.get() != null) return failedSnapshotResponse(failureStatus.get());
             if (error.getCause() instanceof RuntimeException cause) throw cause;
             throw new IllegalStateException("HTTP request failed", error.getCause());
         }
+    }
+
+    private static HttpResponseData failedSnapshotResponse(HttpResponse.ResponseInfo response) {
+        // A missing, oversized or interrupted error body must not hide a received status.
+        return new HttpResponseData(response.statusCode(), response.headers(), new byte[0]);
     }
 
     StreamResponse openStream(URI uri, Map<String, String> extraHeaders) {
@@ -88,8 +112,10 @@ final class HttpTransport {
         String token = token();
         if (!token.isEmpty()) builder.header("X-Token", token);
         if (extraHeaders != null) extraHeaders.forEach(builder::setHeader);
-        GlobalOpenTelemetry.getPropagators().getTextMapPropagator()
-                .inject(Context.current(), builder, HEADER_SETTER);
+        if (!config.telemetry().disabled()) {
+            GlobalOpenTelemetry.getPropagators().getTextMapPropagator()
+                    .inject(Context.current(), builder, HEADER_SETTER);
+        }
         return builder;
     }
 

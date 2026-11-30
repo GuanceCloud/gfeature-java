@@ -88,6 +88,7 @@ public final class GFeatureProvider extends EventProvider {
         operationLock.lock();
         try {
             runtime.shutdown();
+            telemetry.flushMetrics();
         } finally {
             try {
                 super.shutdown();
@@ -102,10 +103,11 @@ public final class GFeatureProvider extends EventProvider {
             String key, Boolean defaultValue, EvaluationContext context) {
         return evaluate(key, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
-            if (!(resolution.value() instanceof Boolean)) {
+            if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof Boolean)) {
                 resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
             }
-            return OpenFeatureAdapter.evaluation((Boolean) resolution.value(), resolution);
+            Boolean value = resolution.errorCode().isEmpty() ? (Boolean) resolution.value() : defaultValue;
+            return OpenFeatureAdapter.evaluation(value, resolution);
         });
     }
 
@@ -114,10 +116,11 @@ public final class GFeatureProvider extends EventProvider {
             String key, String defaultValue, EvaluationContext context) {
         return evaluate(key, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
-            if (!(resolution.value() instanceof String)) {
+            if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof String)) {
                 resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
             }
-            return OpenFeatureAdapter.evaluation((String) resolution.value(), resolution);
+            String value = resolution.errorCode().isEmpty() ? (String) resolution.value() : defaultValue;
+            return OpenFeatureAdapter.evaluation(value, resolution);
         });
     }
 
@@ -126,17 +129,20 @@ public final class GFeatureProvider extends EventProvider {
             String key, Integer defaultValue, EvaluationContext context) {
         return evaluate(key, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
-            Object value = resolution.value();
-            if (!(value instanceof Number number)
-                    || !Double.isFinite(number.doubleValue())
-                    || number.doubleValue() != Math.rint(number.doubleValue())
-                    || number.doubleValue() < Integer.MIN_VALUE
-                    || number.doubleValue() > Integer.MAX_VALUE) {
-                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
-            } else {
-                resolution.value(number.intValue());
+            if (resolution.errorCode().isEmpty()) {
+                Object value = resolution.value();
+                if (!(value instanceof Number number)
+                        || !Double.isFinite(number.doubleValue())
+                        || number.doubleValue() != Math.rint(number.doubleValue())
+                        || number.doubleValue() < Integer.MIN_VALUE
+                        || number.doubleValue() > Integer.MAX_VALUE) {
+                    resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
+                } else {
+                    resolution.value(number.intValue());
+                }
             }
-            return OpenFeatureAdapter.evaluation((Integer) resolution.value(), resolution);
+            Integer result = resolution.errorCode().isEmpty() ? (Integer) resolution.value() : defaultValue;
+            return OpenFeatureAdapter.evaluation(result, resolution);
         });
     }
 
@@ -145,13 +151,16 @@ public final class GFeatureProvider extends EventProvider {
             String key, Double defaultValue, EvaluationContext context) {
         return evaluate(key, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
-            Object value = resolution.value();
-            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
-            } else {
-                resolution.value(number.doubleValue());
+            if (resolution.errorCode().isEmpty()) {
+                Object value = resolution.value();
+                if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                    resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
+                } else {
+                    resolution.value(number.doubleValue());
+                }
             }
-            return OpenFeatureAdapter.evaluation((Double) resolution.value(), resolution);
+            Double result = resolution.errorCode().isEmpty() ? (Double) resolution.value() : defaultValue;
+            return OpenFeatureAdapter.evaluation(result, resolution);
         });
     }
 
@@ -167,8 +176,12 @@ public final class GFeatureProvider extends EventProvider {
                         Resolution.error(defaultValue, "TYPE_MISMATCH", "default object value is invalid"));
             }
             Resolution resolution = resolve(key, defaultObject, context);
+            if (!resolution.errorCode().isEmpty()) {
+                return OpenFeatureAdapter.evaluation(defaultValue, resolution);
+            }
             if (!(resolution.value() instanceof Map<?, ?>) && !(resolution.value() instanceof List<?>)) {
                 resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved value is not an object");
+                return OpenFeatureAdapter.evaluation(defaultValue, resolution);
             }
             Value value;
             try {

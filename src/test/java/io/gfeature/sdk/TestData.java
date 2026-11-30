@@ -9,8 +9,12 @@ final class TestData {
     private TestData() {}
 
     static ObjectNode read(String relative) throws IOException {
+        return JsonSupport.parseObject(bytes(relative));
+    }
+
+    static byte[] bytes(String relative) throws IOException {
         Path root = Path.of(System.getProperty("gfeature.root", "."));
-        return JsonSupport.parseObject(Files.readAllBytes(root.resolve(relative)));
+        return Files.readAllBytes(root.resolve(relative));
     }
 
     static Snapshot evaluatorSnapshot() throws IOException {

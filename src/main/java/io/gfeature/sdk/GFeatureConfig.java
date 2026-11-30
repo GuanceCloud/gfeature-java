@@ -71,6 +71,9 @@ public final class GFeatureConfig {
         initialSnapshot = builder.initialSnapshot;
         disableSse = builder.disableSse;
         disableRemoteHealthCheck = builder.disableRemoteHealthCheck;
+        if (builder.requireSignedSnapshots || !builder.trustedSigningKeys.isEmpty()) {
+            throw new IllegalArgumentException("snapshot signing is disabled");
+        }
         trustedSigningKeys = Map.copyOf(builder.trustedSigningKeys);
         requireSignedSnapshots = builder.requireSignedSnapshots;
         snapshotRevisionGuard = builder.snapshotRevisionGuard;
@@ -90,6 +93,9 @@ public final class GFeatureConfig {
     }
 
     private void validate() {
+        if (apiKey.indexOf('\r') >= 0 || apiKey.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("apiKey contains a newline");
+        }
         if (retryMax.compareTo(retryInitial) < 0) {
             throw new IllegalArgumentException("retry max must be at least retry initial");
         }
@@ -145,6 +151,9 @@ public final class GFeatureConfig {
     private static String requireText(String value, String name) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(name + " is required");
+        }
+        if (".".equals(value) || "..".equals(value) || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException(name + " must not be a dot segment or contain control characters");
         }
         return value;
     }

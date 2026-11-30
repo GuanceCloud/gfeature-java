@@ -46,10 +46,22 @@ final class Integrity {
         return Snapshot.fromNode(result);
     }
 
-    static void verify(Snapshot snapshot, Map<String, PublicKey> trustedKeys, boolean requireSignature) {
+    static void verify(Snapshot snapshot, Map<String, PublicKey> trustedKeys,
+            boolean requireSignature, boolean requireIntegrity) {
+        JsonNode integrity = snapshot.document().get("integrity");
+        if (requireSignature || (trustedKeys != null && !trustedKeys.isEmpty()) || (integrity != null
+                && (integrity.has("signature") || integrity.has("keyId") || integrity.has("signatureAlgorithm")))) {
+            throw new IllegalArgumentException("snapshot signing is disabled");
+        }
+        verifyChecksumAndSignature(snapshot, Map.of(), false, requireIntegrity);
+    }
+
+    private static void verifyChecksumAndSignature(Snapshot snapshot, Map<String, PublicKey> trustedKeys,
+            boolean requireSignature, boolean requireIntegrity) {
         JsonNode integrity = snapshot.document().get("integrity");
         if (integrity == null || integrity.isNull()) {
             if (requireSignature) throw new IllegalArgumentException("snapshot signature is required");
+            if (requireIntegrity) throw new IllegalArgumentException("snapshot integrity is required");
             return;
         }
         validateShape(integrity);
@@ -60,6 +72,10 @@ final class Integrity {
         }
         String signatureText = integrity.path("signature").asText();
         if (signatureText.isEmpty()) {
+            if (requireIntegrity && (integrity.has("signature") || integrity.has("keyId")
+                    || integrity.has("signatureAlgorithm"))) {
+                throw new IllegalArgumentException("snapshot signature metadata requires a signature");
+            }
             if (requireSignature) throw new IllegalArgumentException("snapshot signature is required");
             return;
         }

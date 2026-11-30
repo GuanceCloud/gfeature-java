@@ -11,6 +11,7 @@ final class BoundedBodySubscriber implements BodySubscriber<byte[]> {
     private final BodySubscriber<byte[]> delegate = BodySubscribers.ofByteArray();
     private long remaining;
     private Flow.Subscription subscription;
+    private boolean failed;
 
     BoundedBodySubscriber(long limit) {
         remaining = limit;
@@ -24,9 +25,11 @@ final class BoundedBodySubscriber implements BodySubscriber<byte[]> {
     }
 
     @Override public void onNext(List<ByteBuffer> buffers) {
+        if (failed) return;
         for (ByteBuffer buffer : buffers) {
             remaining -= buffer.remaining();
             if (remaining < 0) {
+                failed = true;
                 subscription.cancel();
                 delegate.onError(new IllegalArgumentException("response exceeds configured payload limit"));
                 return;
@@ -35,6 +38,14 @@ final class BoundedBodySubscriber implements BodySubscriber<byte[]> {
         delegate.onNext(buffers);
     }
 
-    @Override public void onError(Throwable error) { delegate.onError(error); }
-    @Override public void onComplete() { delegate.onComplete(); }
+    @Override public void onError(Throwable error) {
+        if (failed) return;
+        failed = true;
+        delegate.onError(error);
+    }
+
+    @Override public void onComplete() {
+        if (failed) return;
+        delegate.onComplete();
+    }
 }
