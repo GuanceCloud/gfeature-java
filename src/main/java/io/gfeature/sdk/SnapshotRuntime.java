@@ -490,9 +490,8 @@ final class SnapshotRuntime {
     }
 
     private void verifyScope(Snapshot value) {
-        if (!value.project().equals(config.project()) || !value.environment().equals(config.environment())) {
-            throw new IllegalArgumentException("snapshot scope is " + value.project() + "/" + value.environment()
-                    + ", want " + config.project() + "/" + config.environment());
+        if (!config.matchesScope(value)) {
+            throw new IllegalArgumentException("snapshot scope mismatch (project " + value.project() + ", environment " + value.environment() + ")");
         }
     }
 

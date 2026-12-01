@@ -79,7 +79,8 @@ public final class GFeatureConfig {
         snapshotRevisionGuard = builder.snapshotRevisionGuard;
         trackingHandler = builder.trackingHandler;
         telemetry = Objects.requireNonNullElse(builder.telemetry, TelemetryConfig.DEFAULT);
-        project = requireText(builder.project, "project");
+        project = !clientToken.isEmpty() && (builder.project == null || builder.project.isEmpty())
+                ? "" : requireText(builder.project, "project");
         environment = requireText(builder.environment, "environment");
         validate();
     }
@@ -158,8 +159,13 @@ public final class GFeatureConfig {
         return value;
     }
 
+    boolean matchesScope(Snapshot snapshot) {
+        return environment.equals(snapshot.environment()) && (!clientToken.isEmpty() || project.equals(snapshot.project()));
+    }
+
     public URI endpoint() { return endpoint; }
     public String project() { return project; }
+
     public String environment() { return environment; }
     public String clientToken() { return clientToken; }
     public String apiKey() { return apiKey; }

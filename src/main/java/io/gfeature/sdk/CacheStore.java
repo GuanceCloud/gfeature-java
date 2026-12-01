@@ -159,6 +159,7 @@ final class CacheStore {
     private Path existingPath() {
         Path path = path();
         if (Files.exists(path)) return path;
+        if (config.project().isEmpty()) return null;
         String old = safe(config.project()) + "-" + safe(config.environment()) + ".json";
         if (old.getBytes(StandardCharsets.UTF_8).length > 255) return null;
         Path legacy = config.cacheDir().resolve(old);
@@ -191,7 +192,7 @@ final class CacheStore {
             }
             Snapshot snapshot = Snapshot.fromJson(payload);
             snapshot.verifyDeliveredIntegrity(trustedKeys, config.requireSignedSnapshots());
-            if (!snapshot.project().equals(config.project()) || !snapshot.environment().equals(config.environment())) {
+            if (!config.matchesScope(snapshot)) {
                 throw new IllegalArgumentException("cache snapshot scope mismatch");
             }
             Instant modifiedAt = Files.getLastModifiedTime(path).toInstant();
@@ -256,7 +257,7 @@ final class CacheStore {
 
     private void validateCandidate(Snapshot snapshot, Map<String, PublicKey> trustedKeys) {
         snapshot.verifyDeliveredIntegrity(trustedKeys, config.requireSignedSnapshots());
-        if (!snapshot.project().equals(config.project()) || !snapshot.environment().equals(config.environment())) {
+        if (!config.matchesScope(snapshot)) {
             throw new IllegalArgumentException("snapshot cache scope mismatch");
         }
     }

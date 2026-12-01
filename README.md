@@ -2,12 +2,9 @@
 
 Java 17+ server-side OpenFeature Provider for GFeature.
 
-Stable releases start at `0.3.0`. Once its GitHub tag is available, clone the tagged source and install
-its JAR and POM into your local Maven repository.
+From the Java SDK directory containing `pom.xml`, install the provider into your local Maven repository. The same source supplies the examples below. [Java SDK source](https://github.com/GuanceCloud/gfeature-java)
 
 ```sh
-git clone --depth 1 --branch v0.3.0 git@github.com:GuanceCloud/gfeature-java.git
-cd gfeature-java
 mvn -DskipTests install
 mvn -q help:evaluate -Dexpression=project.version -DforceStdout
 ```
@@ -22,16 +19,20 @@ example below uses the SDK checkout directly.
 
 ## Send metrics to the gfeature measurement
 
-For both local snapshot and remote OFREP evaluation, set these variables before
-starting the application. Use your DataKit HTTP writer and your application service name.
+For local snapshot or remote OFREP evaluation, select the DataKit exporter and
+set the URL of your DataKit HTTP metric writer before starting the application.
 
 ```sh
 export GFEATURE_METRICS_EXPORTER=datakit
 export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
 ```
 
-Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
+`gfeature` and the writer omits the `service` tag. Set it to your application's
+service name to filter by service.
+
+Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
 
 From the Java SDK directory containing `pom.xml`, prepare the runtime classpath for the [Java example](examples/ReadFlag.java) using JDK 17 or later.
 
@@ -47,31 +48,36 @@ GFEATURE_MODE=remote_ofrep java -cp 'target/classes:target/dependency/*' example
 Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
 
 In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `service` and `gfeature_outcome=success`, then group by
+time window. Filter on `gfeature_outcome=success`, then group by
 `feature_flag_result_variant`. Each point contains the increment for that
 interval. Duration fields use milliseconds and include cumulative buckets.
 
 The SDK flushes about ten seconds after the first sample in a window and at
 provider shutdown. Close the provider before exiting a short-lived process.
 
-The default `otel` mode delegates metrics to your application's OpenTelemetry
-provider. With DataKit's default OTLP mapping, select `otel_service` for that
-mode and for data collected before switching. Traces use your application's
-OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
-and switch the dashboard back at the same time.
+Tracing uses the application's OpenTelemetry tracer. To return metric export to the
+application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
 
 ## Local and remote evaluation
 
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
 `GFEATURE_*` connection settings. For a published flag, set the following in your application
 shell and substitute its Boolean flag key in the example.
 
 ```sh
 export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
 export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
 export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+# export GFEATURE_PROJECT=checkout  # Optional business name.
 ```
+
+Choose a name such as `checkout` or
+`growth-experiment` if you want to label SDK telemetry. The SDK sends
+`project` only when configured. Kodo uses the Client Token to select the
+workspace, so both settings read the same flags for the same environment and context.
+
+For a direct-center connection, use the project in that center’s snapshot.
+The bundled mock uses `demo`.
 
 From the SDK directory containing `pom.xml`, prepare the runtime classpath and save
 the following as `ReadFlag.java` in that directory. Use JDK 17 or later.
@@ -135,9 +141,8 @@ exporters through environment variables.
 If your application already initializes OpenTelemetry, reuse its providers
 and verify that both exporters point to DataKit.
 
-**Enable Metrics export to see evaluation and tracking counts.** The
-Metric exporter sends `gfeature.evaluations` and `gfeature.tracking.events`.
-The Trace exporter sends spans such as `gfeature.evaluate`.
+For the Guance checks below, GFeature sends metric deltas directly to DataKit.
+The application's OpenTelemetry tracer exports `gfeature.evaluate` spans.
 
 ### Install the provider and OpenTelemetry SDK
 
@@ -208,7 +213,7 @@ for container setup.
 ### Configure the Java application
 
 [Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-four `GFEATURE_*` variables in the application terminal. Set the
+`GFEATURE_*` variables in the application terminal. Set the
 OpenTelemetry variables in the same terminal. `GFEATURE_ENDPOINT` points
 to the flag configuration service. `OTEL_EXPORTER_OTLP_ENDPOINT` points
 to DataKit. OpenTelemetry reads these variables at startup. With
@@ -216,7 +221,9 @@ to DataKit. OpenTelemetry reads these variables at startup. With
 `/otel` base path.
 
 ```sh
-export OTEL_SERVICE_NAME=gfeature-java-demo
+export OTEL_SERVICE_NAME=gfeature-java-demo  # Optional. The APM example below filters by this name.
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
 export OTEL_TRACES_EXPORTER=otlp
@@ -274,16 +281,16 @@ register GFeature once, and close the SDK during graceful shutdown.
    service, send a request that reads a flag.
 2. In Guance **APM → Traces**, filter by service `gfeature-java-demo` and
    open `gfeature.evaluate` for the flag `demo.enabled`.
-3. In a Guance **Metrics** chart, select `otel_service` and check
-   `gfeature.evaluations`. DataKit expands the duration histogram into
-   fields such as `gfeature.evaluation.duration_count` and
-   `gfeature.evaluation.duration_sum`. A running service exports every
-   five seconds with the example settings.
+3. In Guance **Metrics**, select the `gfeature` measurement and filter by
+   `gfeature_outcome=success`. Sum `gfeature.evaluations`
+   over the run and group by `feature_flag_result_variant`. One successful read
+   of the demo flag adds one to `on`. For latency, inspect
+   the number of timed reads in `gfeature.evaluation.duration_count` and their
+   total milliseconds in `gfeature.evaluation.duration_sum`.
 
-If spans arrive and counts are missing, check `OTEL_METRICS_EXPORTER=otlp`
-in the JVM environment and confirm DataKit receives POSTs at
-`/otel/v1/metrics`. If set, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` overrides
-the shared endpoint and must include the full metrics path.
+If traces arrive but counts are missing, confirm the running service has
+`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
+`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Start with Beacon
 
@@ -389,18 +396,16 @@ an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
-For evaluation counts per flag and variant, group by the extracted tags
-`feature_flag_key` and `feature_flag_result_variant` when they are available.
-DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
-`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
-See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
+The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
+Dotted attribute names become underscore-separated tags. Instrument names retain
+their dots, as in `gfeature.evaluation.duration_count`.
 
 ## Configuration
 
-For a published environment, set the same four variables using the
+For a published environment, use the
 [Guance DataWay settings](docs/sdk-setup.md#connect-through-guance-dataway).
-The local build uses the planned Maven coordinates
+The published source uses the Maven coordinates
 `io.gfeature:gfeature-openfeature-provider`.
 
 `Mode.LOCAL_SNAPSHOT` evaluates a verified snapshot in-process and supports SSE,

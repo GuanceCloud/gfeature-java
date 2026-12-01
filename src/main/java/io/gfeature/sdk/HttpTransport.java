@@ -103,8 +103,8 @@ final class HttpTransport {
 
     private HttpRequest.Builder baseRequest(URI uri, Map<String, String> extraHeaders) {
         if (!config.clientToken().isEmpty()) {
-            uri = URI.create(uri + "?project=" + UriPaths.segment(config.project())
-                    + "&environment=" + UriPaths.segment(config.environment()) + "&to_headless=true");
+            String project = config.project().isEmpty() ? "" : "project=" + UriPaths.segment(config.project()) + "&";
+            uri = URI.create(uri + "?" + project + "environment=" + UriPaths.segment(config.environment()) + "&to_headless=true");
         }
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri)
                 .header("Accept", "application/json")
