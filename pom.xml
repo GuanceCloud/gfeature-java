@@ -6,7 +6,7 @@
 
   <groupId>io.gfeature</groupId>
   <artifactId>gfeature-openfeature-provider</artifactId>
-  <version>0.5.0</version>
+  <version>0.6.0</version>
   <name>GFeature OpenFeature Provider for Java</name>
   <description>Server-side OpenFeature Provider backed by GFeature snapshots or OFREP.</description>
   <url>https://github.com/GuanceCloud/gfeature-java</url>

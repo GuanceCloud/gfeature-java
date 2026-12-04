@@ -27,6 +27,7 @@ final class TelemetryRuntime {
     private final boolean enabled;
     final boolean metricsConfigured;
     private final Attributes base;
+    private final EvaluationMetadata metadata;
     private final Tracer tracer;
     private final Counter evaluations;
     private final Histogram evaluationDuration;
@@ -41,6 +42,7 @@ final class TelemetryRuntime {
 
     TelemetryRuntime(GFeatureConfig config) {
         enabled = !config.telemetry().disabled();
+        metadata = new EvaluationMetadata(config.telemetry().metricMetadataKeys());
         base = Attributes.builder()
                 .put("gfeature.project", config.project())
                 .put("gfeature.environment", config.environment())
@@ -210,12 +212,19 @@ final class TelemetryRuntime {
                     .put("feature_flag.result.variant", variant)
                     .put("error.type", error)
                     .build();
-            evaluations.add(1, attributes);
-            evaluationDuration.record(elapsedMillis(started), attributes);
+            var metrics = attributes.toBuilder();
+            var event = attributes.toBuilder();
+            if (result != null && result.getFlagMetadata() != null) {
+                metadata.append(result.getFlagMetadata().asUnmodifiableMap(), metrics, event);
+            }
+            var metricAttrs = metrics.build();
+            var eventAttrs = event.build();
+            evaluations.add(1, metricAttrs);
+            evaluationDuration.record(elapsedMillis(started), metricAttrs);
             GlobalOpenTelemetry.getOrNoop().getLogsBridge().get(INSTRUMENTATION_NAME)
                     .logRecordBuilder().setBody("gfeature.evaluate").setSeverity(Severity.INFO)
-                    .setAllAttributes(attributes).setContext(Context.current().with(span)).emit();
-            span.setAllAttributes(attributes);
+                    .setAllAttributes(eventAttrs).setContext(Context.current().with(span)).emit();
+            span.setAllAttributes(eventAttrs);
             if (!error.isEmpty()) span.setStatus(StatusCode.ERROR, result == null ? "evaluation failed" : result.getErrorMessage());
             span.end();
         }
