@@ -143,8 +143,11 @@ final class RuleValidator {
         }
         if (!condition.path("operator").isTextual()) throw SnapshotValidator.invalid("unsupported operator");
         String operator = condition.path("operator").textValue();
-        if (!OPERATORS.contains(operator)) throw SnapshotValidator.invalid("unsupported operator " + operator);
+        if (!OPERATORS.contains(operator) && !SemVer.OPERATORS.contains(operator)) throw SnapshotValidator.invalid("unsupported operator " + operator);
         JsonNode value = condition.get("value");
+        if (SemVer.OPERATORS.contains(operator) && SemVer.parse(condition.path("value").textValue()) == null) {
+            throw SnapshotValidator.invalid("operator " + operator + " requires a valid version string");
+        }
         if ((operator.equals("equals") || operator.equals("not_equals")) && (value == null || value.isNull())) {
             throw SnapshotValidator.invalid("operator " + operator + " requires value");
         }

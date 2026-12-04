@@ -238,10 +238,10 @@ class SnapshotInvalidationTest {
         }
 
         GFeatureConfig.Builder configBuilder(Path cache) {
-            return GFeatureConfig.builder().project("conformance").environment("test")
+            return TestData.builder().project("conformance").environment("test")
                     .endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                     .cacheDir(cache).disableSse(true).refreshInterval(Duration.ofHours(1))
-                    .telemetry(TelemetryConfig.disabledConfig());
+                    ;
         }
 
         void send(int code, String payload) {

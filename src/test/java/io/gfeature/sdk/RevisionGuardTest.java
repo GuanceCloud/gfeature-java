@@ -68,14 +68,14 @@ class RevisionGuardTest {
     @Test
     void guardAdvancesBeforeCacheInstall(@TempDir Path cacheDir) throws Exception {
         Snapshot snapshot = snapshot(4, 4);
-        GFeatureConfig cacheConfig = GFeatureConfig.builder()
+        GFeatureConfig cacheConfig = TestData.builder()
                 .project("conformance").environment("test").cacheDir(cacheDir)
-                .telemetry(TelemetryConfig.disabledConfig()).build();
+                .build();
         new CacheStore(cacheConfig).save(snapshot, Map.of());
         MemoryGuard guard = new MemoryGuard();
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").cacheDir(cacheDir)
-                .snapshotRevisionGuard(guard).telemetry(TelemetryConfig.disabledConfig()).build());
+                .snapshotRevisionGuard(guard).build());
 
         provider.initialize(ImmutableContext.EMPTY);
         assertEquals(4, guard.checkpoint.revision());
@@ -84,16 +84,16 @@ class RevisionGuardTest {
 
     @Test
     void guardIsRejectedInRemoteMode() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> GFeatureConfig.builder()
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> TestData.builder()
                 .project("remote").environment("test").endpoint("https://flags.example.test")
                 .mode(Mode.REMOTE_OFREP).snapshotRevisionGuard(new MemoryGuard()).build());
         assertTrue(error.getMessage().contains("only supported in local snapshot mode"));
     }
 
     private static GFeatureProvider provider(Snapshot snapshot, SnapshotRevisionGuard guard) {
-        return new GFeatureProvider(GFeatureConfig.builder()
+        return new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").initialSnapshot(snapshot)
-                .snapshotRevisionGuard(guard).telemetry(TelemetryConfig.disabledConfig()).build());
+                .snapshotRevisionGuard(guard).build());
     }
 
     private static Snapshot snapshot(long revision, int value) throws Exception {

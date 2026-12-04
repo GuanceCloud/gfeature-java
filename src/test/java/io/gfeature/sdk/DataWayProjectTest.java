@@ -34,7 +34,7 @@ class DataWayProjectTest {
             }
         });
         server.start();
-        var config = GFeatureConfig.builder().endpoint("http://127.0.0.1:" + server.getAddress().getPort())
+        var config = TestData.builder().endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .environment("prod").project(project).clientToken("one").cacheDir(cache).disableSse(true);
         try {
             var live = new GFeatureProvider(config.build());
@@ -81,7 +81,7 @@ class DataWayProjectTest {
             }
         });
         server.start();
-        var config = GFeatureConfig.builder().endpoint("http://127.0.0.1:" + server.getAddress().getPort())
+        var config = TestData.builder().endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .environment("prod").clientToken("one").mode(Mode.REMOTE_OFREP).disableRemoteHealthCheck(true);
         try {
             for (String project : new String[] { null, "checkout" }) {

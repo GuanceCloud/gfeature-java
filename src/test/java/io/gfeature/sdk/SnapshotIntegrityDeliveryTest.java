@@ -97,10 +97,10 @@ class SnapshotIntegrityDeliveryTest {
     }
 
     private static GFeatureConfig.Builder config(Path cache, String endpoint) {
-        var builder = GFeatureConfig.builder().project("ws1").environment("prod")
+        var builder = TestData.builder().project("ws1").environment("prod")
                 .cacheDir(cache).disableSse(true).refreshInterval(Duration.ofHours(1))
                 .retryInitial(Duration.ofHours(1)).retryMax(Duration.ofHours(1))
-                .maxStale(Duration.ofDays(3650)).telemetry(TelemetryConfig.disabledConfig());
+                .maxStale(Duration.ofDays(3650));
         if (endpoint != null) builder.endpoint(endpoint);
         return builder;
     }

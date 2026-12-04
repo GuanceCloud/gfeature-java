@@ -101,13 +101,13 @@ class DeliveryTest {
             }
         });
         server.start();
-        GFeatureConfig config = GFeatureConfig.builder()
+        GFeatureConfig config = TestData.builder()
                 .endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .project("conformance").environment("test")
                 .refreshInterval(Duration.ofHours(1))
                 .retryInitial(Duration.ofMillis(20)).retryMax(Duration.ofMillis(100))
                 .jitterRatio(0).maxSseEventBytes(1_024)
-                .telemetry(TelemetryConfig.disabledConfig()).build();
+                .build();
         GFeatureProvider provider = new GFeatureProvider(config);
         try {
             provider.initialize(ImmutableContext.EMPTY);
@@ -181,9 +181,9 @@ class DeliveryTest {
             server.stop(0);
         }
 
-        GFeatureProvider reader = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider reader = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").cacheDir(writerConfig.cacheDir())
-                .telemetry(TelemetryConfig.disabledConfig()).build());
+                .build());
         try {
             reader.initialize(ImmutableContext.EMPTY);
             assertEquals(ProviderStatus.STALE, reader.diagnostics().state());
@@ -200,9 +200,9 @@ class DeliveryTest {
         Path cache = cacheDir.resolve("conformance-test.json");
         Files.write(cache, snapshot(1, "snapshot-1", 1).toJson());
         Files.setLastModifiedTime(cache, FileTime.from(Instant.now().plusSeconds(60)));
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").cacheDir(cacheDir)
-                .telemetry(TelemetryConfig.disabledConfig()).build());
+                .build());
         try {
             provider.initialize(ImmutableContext.EMPTY);
             var result = provider.getIntegerEvaluation("disabled", 99, ImmutableContext.EMPTY);
@@ -218,10 +218,10 @@ class DeliveryTest {
         ObjectNode data = snapshot(1, "snapshot-1", 1).root().deepCopy();
         data.put("generatedAt", Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS).toString());
         Files.write(cacheDir.resolve("conformance-test.json"), Snapshot.fromNode(data).checksum().toJson());
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").cacheDir(cacheDir)
                 .maxStale(Duration.ofSeconds(1))
-                .telemetry(TelemetryConfig.disabledConfig()).build());
+                .build());
         try {
             provider.initialize(ImmutableContext.EMPTY);
             var result = provider.getIntegerEvaluation("disabled", 99, ImmutableContext.EMPTY);
@@ -272,7 +272,7 @@ class DeliveryTest {
     }
 
     private static GFeatureConfig localConfig(HttpServer server, Path cacheDir, boolean disableSse) {
-        GFeatureConfig.Builder builder = GFeatureConfig.builder()
+        GFeatureConfig.Builder builder = TestData.builder()
                 .endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .project("conformance").environment("test")
                 .disableSse(disableSse)
@@ -281,7 +281,7 @@ class DeliveryTest {
                 .retryMax(Duration.ofMillis(100))
                 .jitterRatio(0)
                 .timeout(Duration.ofSeconds(1))
-                .telemetry(TelemetryConfig.disabledConfig());
+                ;
         if (cacheDir != null) builder.cacheDir(cacheDir);
         return builder.build();
     }

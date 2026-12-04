@@ -1,5 +1,9 @@
 package io.gfeature.sdk;
 
+import java.net.URI;
+import java.util.Arrays;
+import io.opentelemetry.api.logs.Severity;
+import io.opentelemetry.context.Context;
 import dev.openfeature.sdk.ProviderEvaluation;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.Attributes;
@@ -21,6 +25,7 @@ final class TelemetryRuntime {
 
     private final DataKitMetrics direct;
     private final boolean enabled;
+    final boolean metricsConfigured;
     private final Attributes base;
     private final Tracer tracer;
     private final Counter evaluations;
@@ -44,6 +49,7 @@ final class TelemetryRuntime {
                 .build();
         direct = enabled ? DataKitMetrics.configured(System.getenv("GFEATURE_METRICS_EXPORTER"),
                 System.getenv("GFEATURE_DATAKIT_METRICS_ENDPOINT")) : null;
+        metricsConfigured = enabled && (direct != null || config.telemetry().meterProvider() != null || datawayMetricsConfigured());
         if (!enabled) {
             tracer = null;
             evaluations = refreshes = healthChecks = sseConnections = sseEvents = hookInvocations = trackingEvents = null;
@@ -82,6 +88,41 @@ final class TelemetryRuntime {
 
     void flushMetrics() {
         if (direct != null) direct.flush();
+    }
+
+    private static boolean datawayMetricsConfigured() {
+        if (Boolean.parseBoolean(System.getenv("OTEL_SDK_DISABLED"))) return false;
+        String protocol = System.getenv("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL");
+        if (protocol == null || protocol.isBlank()) protocol = System.getenv("OTEL_EXPORTER_OTLP_PROTOCOL");
+        if (protocol != null && !protocol.isBlank() && !protocol.equals("http/protobuf")) return false;
+        if (!includesOtlpMetrics(System.getenv("OTEL_METRICS_EXPORTER"))) return false;
+        String endpoint = System.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT");
+        if (endpoint == null || endpoint.isBlank()) {
+            String base = System.getenv("OTEL_EXPORTER_OTLP_ENDPOINT");
+            if (base == null) return false;
+            endpoint = base.replaceFirst("/+$", "") + "/v1/metrics";
+        }
+        String headers = System.getenv("OTEL_EXPORTER_OTLP_METRICS_HEADERS");
+        if (headers == null || headers.isBlank()) headers = System.getenv("OTEL_EXPORTER_OTLP_HEADERS");
+        if (headers == null) return false;
+        boolean token = false, headless = false;
+        for (String entry : headers.split(",")) {
+            String[] pair = entry.trim().split("=", 2);
+            if (pair.length != 2) continue;
+            if ("X-Token".equalsIgnoreCase(pair[0])) token = !pair[1].isBlank();
+            if ("To-Headless".equalsIgnoreCase(pair[0])) headless = "true".equals(pair[1]);
+        }
+        try {
+            URI uri = URI.create(endpoint);
+            return token && headless && uri.getHost() != null && "/otel/v1/metrics".equals(uri.getPath())
+                    && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()));
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    static boolean includesOtlpMetrics(String setting) {
+        if (setting == null || setting.isBlank()) return true;
+        var exporters = Arrays.stream(setting.split(",")).map(String::trim).toList();
+        return exporters.contains("otlp") && !exporters.contains("none");
     }
 
     boolean enabled() {
@@ -171,6 +212,9 @@ final class TelemetryRuntime {
                     .build();
             evaluations.add(1, attributes);
             evaluationDuration.record(elapsedMillis(started), attributes);
+            GlobalOpenTelemetry.getOrNoop().getLogsBridge().get(INSTRUMENTATION_NAME)
+                    .logRecordBuilder().setBody("gfeature.evaluate").setSeverity(Severity.INFO)
+                    .setAllAttributes(attributes).setContext(Context.current().with(span)).emit();
             span.setAllAttributes(attributes);
             if (!error.isEmpty()) span.setStatus(StatusCode.ERROR, result == null ? "evaluation failed" : result.getErrorMessage());
             span.end();

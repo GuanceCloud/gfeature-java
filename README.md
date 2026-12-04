@@ -2,149 +2,87 @@
 
 Java 17+ server-side OpenFeature Provider for GFeature.
 
-From the Java SDK directory containing `pom.xml`, install the provider into your local Maven repository. The same source supplies the examples below. [Java SDK source](https://github.com/GuanceCloud/gfeature-java)
+Download the v0.5.0 source, then run the commands below from its root.
+
+```sh
+git clone --branch v0.5.0 --depth 1 https://github.com/GuanceCloud/gfeature-java.git
+cd gfeature-java
+```
 
 ```sh
 mvn -DskipTests install
-mvn -q help:evaluate -Dexpression=project.version -DforceStdout
 ```
 
-Add `io.gfeature:gfeature-openfeature-provider` to your application's
-`dependencies` with the version printed by the last command. Build the SDK in
+Add `io.gfeature:gfeature-openfeature-provider:0.5.0` to your application's Maven dependencies. Build the SDK in
 CI as well if the application uses a separate Maven repository. The runnable
 example below uses the SDK checkout directly.
 
 - [Connect Java to Guance with Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Verify in Guance](#verify-the-result)
 
-## Send metrics to the gfeature measurement
+## Connect to DataWay
 
-For local snapshot or remote OFREP evaluation, select the DataKit exporter and
-set the URL of your DataKit HTTP metric writer before starting the application.
-
-```sh
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
-```
-
-`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
-`gfeature` and the writer omits the `service` tag. Set it to your application's
-service name to filter by service.
-
-Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
-
-From the Java SDK directory containing `pom.xml`, prepare the runtime classpath for the [Java example](examples/ReadFlag.java) using JDK 17 or later.
+Replace each placeholder, including the angle brackets, with your own value. In the application shell, set the DataWay base URL, the workspace Client Token and the key of the environment where the flag is published.
 
 ```sh
-mvn -q -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
+export GFEATURE_ENDPOINT='<DATAWAY_URL>'
+export GFEATURE_CLIENT_TOKEN='<CLIENT_TOKEN>'
+export GFEATURE_ENVIRONMENT='<ENVIRONMENT_KEY>'
 ```
+
+For your first read, copy the key of a published **Boolean** flag from Feature Flags and use the stable identifier of the user or subject you want to evaluate.
 
 ```sh
-GFEATURE_MODE=local_snapshot java -cp 'target/classes:target/dependency/*' examples/ReadFlag.java
-GFEATURE_MODE=remote_ofrep java -cp 'target/classes:target/dependency/*' examples/ReadFlag.java
+export FLAG_KEY='<FLAG_KEY>'
+export TARGETING_KEY='<YOUR_TARGETING_KEY>'
 ```
 
-Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+The read program uses these last two values for the call. In your application, pass the current subject's ID at evaluation time. If a targeting rule uses other attributes, add the corresponding values from your application to the evaluation context.
 
-In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `gfeature_outcome=success`, then group by
-`feature_flag_result_variant`. Each point contains the increment for that
-interval. Duration fields use milliseconds and include cumulative buckets.
+For rules targeting an application version, pass the version as a string under the attribute key configured in Studio. [Application version targeting](docs/sdk-setup.md#target-users-by-application-version)
 
-The SDK flushes about ten seconds after the first sample in a window and at
-provider shutdown. Close the provider before exiting a short-lived process.
+Choose the setup that matches your service:
 
-Tracing uses the application's OpenTelemetry tracer. To return metric export to the
-application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
-
-## Local and remote evaluation
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` connection settings. For a published flag, set the following in your application
-shell and substitute its Boolean flag key in the example.
-
-```sh
-export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
-export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
-# export GFEATURE_PROJECT=checkout  # Optional business name.
-```
-
-Choose a name such as `checkout` or
-`growth-experiment` if you want to label SDK telemetry. The SDK sends
-`project` only when configured. Kodo uses the Client Token to select the
-workspace, so both settings read the same flags for the same environment and context.
-
-For a direct-center connection, use the project in that center’s snapshot.
-The bundled mock uses `demo`.
-
-From the SDK directory containing `pom.xml`, prepare the runtime classpath and save
-the following as `ReadFlag.java` in that directory. Use JDK 17 or later.
-
-```sh
-mvn -q -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
-```
-
-```java
-import dev.openfeature.sdk.ImmutableContext;
-import dev.openfeature.sdk.OpenFeatureAPI;
-import dev.openfeature.sdk.Value;
-import io.gfeature.sdk.GFeatureConfig;
-import io.gfeature.sdk.GFeatureProvider;
-import java.util.Map;
-
-class ReadFlag {
-    public static void main(String[] args) {
-        var api = OpenFeatureAPI.createIsolated();
-        try {
-            api.setProviderAndWait(new GFeatureProvider(GFeatureConfig.fromEnvironment()));
-            var context = new ImmutableContext("user-42", Map.of("plan", new Value("pro")));
-            var result = api.getClient().getBooleanDetails("demo.enabled", false, context);
-            System.out.printf("%s / %s / %s%n", result.getValue(), result.getVariant(), result.getReason());
-        } finally {
-            api.shutdown();
-        }
-    }
-}
-```
-
-**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
-
-```sh
-GFEATURE_MODE=local_snapshot java -cp 'target/classes:target/dependency/*' ReadFlag.java
-```
-
-**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
-
-```sh
-GFEATURE_MODE=remote_ofrep java -cp 'target/classes:target/dependency/*' ReadFlag.java
-```
-
-With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
-
-## Primary and backup providers
-
-Register `new GFeatureMultiProvider(primaryConfig, backupConfig)` with
-`api.setProviderAndWait`. Registration succeeds when at least one child
-initializes. It uses OpenFeature's FirstSuccessfulStrategy for
-evaluation and forwards each tracking call to the first ready child with a
-tracking handler. With no handler, the first ready child records the SDK metric.
+- **New OTel exporter or Beacon agent.** Copy the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. The commands reuse the URL and token above.
+- **Existing metrics pipeline.** Keep a working DataWay OTLP configuration. If your application configures its own exporter or uses a Collector, pass its configured meter provider via the `meterProvider` argument of `TelemetryConfig`.
+- **Local DataKit.** Follow the [direct metrics setup](docs/sdk-setup.md#datakit-direct-writes).
 
 ## Beacon and OpenTelemetry
 
-**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
-Initialize the OpenTelemetry SDK before registering the GFeature Provider.
-The first example starts the SDK in application code and configures both
-exporters through environment variables.
+For OTel export, initialize the OpenTelemetry SDK before registering the GFeature Provider.
+The first example starts the SDK in application code and configures the three signal exporters through environment variables.
 [Beacon](#start-with-beacon) can initialize OpenTelemetry at JVM startup.
 If your application already initializes OpenTelemetry, reuse its providers
-and verify that both exporters point to DataKit.
+and verify that the exporters point to DataWay.
 
-For the Guance checks below, GFeature sends metric deltas directly to DataKit.
-The application's OpenTelemetry tracer exports `gfeature.evaluate` spans.
+The log pipeline exports one structured record per evaluation.
 
-### Install the provider and OpenTelemetry SDK
+### Read your first flag
+
+Apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) in the shell that starts the JVM. The supplied `ReadFlag` program reads `FLAG_KEY` and `TARGETING_KEY` from that shell. From the SDK source directory:
+
+```sh
+mvn -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
+curl -fL -o /tmp/opentelemetry-javaagent.jar \
+  https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.34.0/opentelemetry-javaagent.jar
+mkdir -p target/examples
+javac -cp 'target/classes:target/dependency/*' -d target/examples examples/ReadFlag.java
+java -javaagent:/tmp/opentelemetry-javaagent.jar \
+  -cp 'target/examples:target/classes:target/dependency/*' ReadFlag
+```
+
+The bundled example prints the value, variant and reason. Set `GFEATURE_MODE=remote_ofrep` to try remote evaluation.
+
+### Verify the result
+
+1. Check that the read completed without an evaluation error. Compare the returned value, variant and reason with the published rules for your subject. A successful Boolean result can be `false`.
+2. In Metrics, select `otel_service` and inspect `gfeature.evaluations` and `gfeature.evaluation.duration_count`. For delta data, sum points by outcome across the selected interval. Use per-series increases for cumulative data.
+3. In Logs, find `gfeature.evaluate` for the same service and flag. Match its trace and span IDs to the evaluation span in APM. Select an always-on sampler for this verification.
+
+
+### Start OpenTelemetry in application code
+
+Use this alternative when the application itself owns the OTel SDK and exporters.
 
 Run the demo commands from the directory containing the SDK's `pom.xml`
 (the Java checkout root, or `java/` in the multi-language repository). Build the
@@ -156,17 +94,17 @@ mvn -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
 
 Add the OpenTelemetry SDK and OTLP exporter to your application's Maven
 dependencies, using the same OpenTelemetry version as the provider. Run this
-from the same directory to download those dependencies for the standalone demo.
+from the same directory to download those dependencies for the read program.
 
 ```sh
 otel_demo=$(mktemp -d)
-otel_version=$(mvn -q help:evaluate -Dexpression=opentelemetry.version -DforceStdout)
 cat > "$otel_demo/pom.xml" <<'EOF'
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>example</groupId>
   <artifactId>gfeature-otlp-demo</artifactId>
   <version>1</version>
+  <properties><otel.version>1.67.0</otel.version></properties>
   <dependencies>
     <dependency>
       <groupId>io.opentelemetry</groupId>
@@ -181,80 +119,39 @@ cat > "$otel_demo/pom.xml" <<'EOF'
   </dependencies>
 </project>
 EOF
-mvn -f "$otel_demo/pom.xml" -Dotel.version="$otel_version" dependency:copy-dependencies -DincludeScope=runtime
+mvn -f "$otel_demo/pom.xml" dependency:copy-dependencies -DincludeScope=runtime
 ```
 
-### Prepare the DataKit receiver
+### Configure the service
 
-In your target Guance workspace, open **Integrations → DataKit** and run the
-generated installation command on the DataKit host. On a standard Linux
-installation, copy the OpenTelemetry sample if the receiver is new:
+For an agent sending to DataWay, apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. Optionally set `OTEL_SERVICE_NAME` to identify the application.
 
-```sh
-sudo cp /usr/local/datakit/conf.d/samples/opentelemetry.conf.sample \
-  /usr/local/datakit/conf.d/opentelemetry.conf
-```
-
-Use the existing `opentelemetry.conf` if the input is already configured.
-Check the HTTP routes under `[inputs.opentelemetry.http]`:
-
-```toml
-[inputs.opentelemetry.http]
-  trace_api = "/otel/v1/traces"
-  metric_api = "/otel/v1/metrics"
-```
-
-Run `sudo datakit service restart` on the DataKit host. From the Java host or
-container, run `curl -fsS http://127.0.0.1:9529/v1/ping`. If DataKit runs
-elsewhere, use its reachable address in the ping command and the OTLP
-endpoint below. See the [DataKit OpenTelemetry input](https://docs.guance.com/integrations/opentelemetry/)
-for container setup.
-
-### Configure the Java application
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` variables in the application terminal. Set the
-OpenTelemetry variables in the same terminal. `GFEATURE_ENDPOINT` points
-to the flag configuration service. `OTEL_EXPORTER_OTLP_ENDPOINT` points
-to DataKit. OpenTelemetry reads these variables at startup. With
-`http/protobuf`, the exporters append `/v1/traces` and `/v1/metrics` to the
-`/otel` base path.
-
-```sh
-export OTEL_SERVICE_NAME=gfeature-java-demo  # Optional. The APM example below filters by this name.
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
-export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=otlp
-export OTEL_LOGS_EXPORTER=none
-export OTEL_METRIC_EXPORT_INTERVAL=5000
-```
-
-### Read your first flag
+### Evaluate with the application-owned SDK
 
 Save this as `/tmp/GFeatureQuickstart.java`. The first line of `main`
-initializes the OpenTelemetry SDK and both OTLP exporters from the
+initializes the OpenTelemetry SDK and the three OTLP exporters from the
 `OTEL_*` settings, then registers the SDK globally for GFeature.
 
 ```java
 import dev.openfeature.sdk.ImmutableContext;
 import dev.openfeature.sdk.OpenFeatureAPI;
-import dev.openfeature.sdk.Value;
 import io.gfeature.sdk.GFeatureConfig;
 import io.gfeature.sdk.GFeatureProvider;
 import io.opentelemetry.sdk.autoconfigure.AutoConfiguredOpenTelemetrySdk;
-import java.util.Map;
 
 class GFeatureQuickstart {
     public static void main(String[] args) {
+        var flagKey = System.getenv("FLAG_KEY");
+        var targetingKey = System.getenv("TARGETING_KEY");
+        if (flagKey == null || flagKey.isBlank()) throw new IllegalArgumentException("Set FLAG_KEY to your published Boolean flag key");
+        if (targetingKey == null || targetingKey.isBlank()) throw new IllegalArgumentException("Set TARGETING_KEY to the current subject ID");
         try (var telemetry = AutoConfiguredOpenTelemetrySdk.initialize().getOpenTelemetrySdk()) {
             var api = OpenFeatureAPI.createIsolated();
             try {
                 api.setProviderAndWait(new GFeatureProvider(GFeatureConfig.fromEnvironment()));
-                var context = new ImmutableContext("user-42", Map.of("plan", new Value("pro")));
-                var details = api.getClient().getBooleanDetails("demo.enabled", false, context);
+                var context = new ImmutableContext(targetingKey);
+                var details = api.getClient().getBooleanDetails(flagKey, false, context);
+                if (details.getErrorCode() != null) throw new IllegalStateException(details.getErrorMessage());
                 System.out.printf("%s / %s / %s%n", details.getValue(), details.getVariant(), details.getReason());
             } finally {
                 api.shutdown();
@@ -264,7 +161,7 @@ class GFeatureQuickstart {
 }
 ```
 
-Run from the same SDK directory. Closing the SDK flushes both signals before the
+Run from the same SDK directory. Closing the SDK flushes all three signals before the
 one-shot process exits:
 
 ```sh
@@ -275,23 +172,6 @@ java -cp "target/classes:target/dependency/*:$otel_demo/target/dependency/*" \
 For a long-running service, initialize OpenTelemetry once during startup,
 register GFeature once, and close the SDK during graceful shutdown.
 
-### Verify the result
-
-1. Confirm the program prints `true / on / TARGETING_MATCH`. In your own
-   service, send a request that reads a flag.
-2. In Guance **APM → Traces**, filter by service `gfeature-java-demo` and
-   open `gfeature.evaluate` for the flag `demo.enabled`.
-3. In Guance **Metrics**, select the `gfeature` measurement and filter by
-   `gfeature_outcome=success`. Sum `gfeature.evaluations`
-   over the run and group by `feature_flag_result_variant`. One successful read
-   of the demo flag adds one to `on`. For latency, inspect
-   the number of timed reads in `gfeature.evaluation.duration_count` and their
-   total milliseconds in `gfeature.evaluation.duration_sum`.
-
-If traces arrive but counts are missing, confirm the running service has
-`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
-`POST /v1/write/metric`. Close the GFeature provider before the process exits.
-
 ### Start with Beacon
 
 Beacon can initialize the global OpenTelemetry SDK and exporters for your
@@ -301,19 +181,22 @@ following as `/tmp/GFeatureBeaconQuickstart.java`:
 ```java
 import dev.openfeature.sdk.ImmutableContext;
 import dev.openfeature.sdk.OpenFeatureAPI;
-import dev.openfeature.sdk.Value;
 import io.gfeature.sdk.GFeatureConfig;
 import io.gfeature.sdk.GFeatureProvider;
-import java.util.Map;
 
 class GFeatureBeaconQuickstart {
     public static void main(String[] args) {
+        var flagKey = System.getenv("FLAG_KEY");
+        var targetingKey = System.getenv("TARGETING_KEY");
+        if (flagKey == null || flagKey.isBlank()) throw new IllegalArgumentException("Set FLAG_KEY to your published Boolean flag key");
+        if (targetingKey == null || targetingKey.isBlank()) throw new IllegalArgumentException("Set TARGETING_KEY to the current subject ID");
         // Beacon configures the global tracer and meter before main runs.
         var api = OpenFeatureAPI.createIsolated();
         try {
             api.setProviderAndWait(new GFeatureProvider(GFeatureConfig.fromEnvironment()));
-            var context = new ImmutableContext("user-42", Map.of("plan", new Value("pro")));
-            var details = api.getClient().getBooleanDetails("demo.enabled", false, context);
+            var context = new ImmutableContext(targetingKey);
+            var details = api.getClient().getBooleanDetails(flagKey, false, context);
+            if (details.getErrorCode() != null) throw new IllegalStateException(details.getErrorMessage());
             System.out.printf("%s / %s / %s%n", details.getValue(), details.getVariant(), details.getReason());
         } finally {
             api.shutdown();
@@ -341,21 +224,6 @@ java -javaagent:/tmp/beacon-javaagent.jar \
 If Beacon's startup or export is unclear, rerun with `OTEL_JAVAAGENT_DEBUG=true`
 and inspect stderr. See [Beacon for Java](https://docs.guance.com/beacon/java/).
 
-### Start with the upstream OpenTelemetry Java agent
-
-You can also launch the compiled agent example with the upstream Java agent.
-Use one agent per JVM:
-
-```sh
-curl -fL -o /tmp/opentelemetry-javaagent.jar \
-  https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar
-java -javaagent:/tmp/opentelemetry-javaagent.jar \
-  -cp '/tmp/gfeature-java-quickstart:target/classes:target/dependency/*' \
-  GFeatureBeaconQuickstart
-```
-
-See the [OpenTelemetry Java agent setup](https://opentelemetry.io/docs/zero-code/java/agent/getting-started/).
-
 ### OpenTelemetry fields
 
 The instrumentation scope is `io.gfeature.sdk`. GFeature attaches
@@ -363,9 +231,9 @@ The instrumentation scope is `io.gfeature.sdk`. GFeature attaches
 `feature_flag.provider.name` to its metrics and spans. Your application
 sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
 
-| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| Signal | OTLP metrics and type | Span, span event or log | Additional metric attributes |
 | --- | --- | --- | --- |
-| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span and correlated log | All flag evaluation attributes listed below |
 | Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
 | Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
 | SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
@@ -382,11 +250,11 @@ value to your business analytics through the tracking handler.
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
 
-| OTLP attributes | Example value |
+| OTLP attributes | Meaning |
 | --- | --- |
-| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
-| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
-| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `feature_flag.key`, `gfeature.flag_key` | The requested `<FLAG_KEY>` |
+| `feature_flag.result.variant` | The returned variant key, or an empty string when unavailable |
+| `feature_flag.result.reason`, `gfeature.reason` | The reason reported for this evaluation |
 | `gfeature.outcome` | `success` or `error` |
 | `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
 
@@ -396,10 +264,31 @@ an exception.
 The three span events attach to the active span when available and carry the
 same attributes as their corresponding counters.
 
-The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+The OTLP receiver stores `gfeature.evaluations` with its metric temporality.
 Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
 Dotted attribute names become underscore-separated tags. Instrument names retain
 their dots, as in `gfeature.evaluation.duration_count`.
+
+## Primary and backup providers
+
+Register `new GFeatureMultiProvider(primaryConfig, backupConfig)` with
+`api.setProviderAndWait`. Registration succeeds when at least one child
+initializes. It uses OpenFeature's FirstSuccessfulStrategy for
+evaluation and forwards each tracking call to the first ready child with a
+tracking handler. With no handler, the first ready child records the SDK metric.
+
+## Local and remote evaluation
+
+Use the [connection settings](#connect-to-dataway) and the same Flag Key and targeting key for both modes.
+
+For the agent example, set `OTEL_JAVAAGENT` to your upstream OTel or Beacon Java agent JAR. Run `mvn -DskipTests package dependency:copy-dependencies` and compile the example with `javac -d . -cp 'target/classes:target/dependency/*' examples/ReadFlag.java`. The [application-owned example](#start-opentelemetry-in-application-code) shows how to start the exporters in your service. Run from the SDK checkout after exporting the flag connection and Metrics settings.
+
+```sh
+GFEATURE_MODE=local_snapshot java -javaagent:"$OTEL_JAVAAGENT" -cp '.:target/classes:target/dependency/*' ReadFlag
+GFEATURE_MODE=remote_ofrep java -javaagent:"$OTEL_JAVAAGENT" -cp '.:target/classes:target/dependency/*' ReadFlag
+```
+
+A successful read prints the value, variant and reason for this subject. Both `true` and `false` are valid Boolean results.
 
 ## Configuration
 

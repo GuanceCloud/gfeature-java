@@ -38,7 +38,7 @@ class DataKitMetricsTest {
             for (int i = 0; i < batches.size(); i++) {
                 int total = 0;
                 for (var p : batches.get(i)) {
-                    assertEquals("gfeature", p.path("measurement").asText());
+                    assertEquals("otel_service", p.path("measurement").asText());
                     assertEquals("blue", p.at("/tags/feature_flag_result_variant").asText());
                     assertEquals("delta", p.at("/tags/__temporality").asText());
                     var fields = p.get("fields");

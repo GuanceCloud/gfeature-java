@@ -65,15 +65,15 @@ final class DataKitMetrics {
 
         void append(String name, long time, List<Point> points) {
             if (buckets == null) {
-                points.add(new Point("gfeature", tags, Map.of(name, sum), time));
+                points.add(new Point("otel_service", tags, Map.of(name, sum), time));
                 return;
             }
-            points.add(new Point("gfeature", tags, Map.of(name + "_count", count, name + "_sum", sum,
+            points.add(new Point("otel_service", tags, Map.of(name + "_count", count, name + "_sum", sum,
                     name + "_min", min, name + "_max", max), time));
             for (int i = 0; i < buckets.length; i++) {
                 var labels = new HashMap<>(tags);
                 labels.put("le", i == BOUNDS.length ? "+Inf" : Integer.toString(BOUNDS[i]));
-                points.add(new Point("gfeature", labels, Map.of(name + "_bucket", buckets[i]), time));
+                points.add(new Point("otel_service", labels, Map.of(name + "_bucket", buckets[i]), time));
             }
         }
     }
@@ -123,7 +123,7 @@ final class DataKitMetrics {
             if (histogram) tags.put("unit", "ms");
             item = new Series(tags, value, histogram);
             series.put(key, item);
-            if (timer == null) timer = Workers.TIMER.schedule(this::flush, 10, TimeUnit.SECONDS);
+            if (timer == null) timer = Workers.TIMER.schedule(this::flush, 1, TimeUnit.SECONDS);
         }
         item.observe(value);
     }

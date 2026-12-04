@@ -42,7 +42,7 @@ class ProviderTest {
         for (boolean primaryHandles : List.of(false, true)) {
             List<TrackingEvent> primaryPayments = new ArrayList<>();
             List<TrackingEvent> backupPayments = new ArrayList<>();
-            var config = GFeatureConfig.builder().project("conformance").environment("test").initialSnapshot(snapshot);
+            var config = TestData.builder().project("conformance").environment("test").initialSnapshot(snapshot);
             if (primaryHandles) config.trackingHandler(primaryPayments::add);
             var primary = config.build();
             var backup = config.trackingHandler(backupPayments::add).build();
@@ -89,10 +89,10 @@ class ProviderTest {
             var user = new ImmutableContext("user-3");
             List<String> payments = new ArrayList<>();
             String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
-            var healthy = GFeatureConfig.builder().project("conformance").environment("test")
+            var healthy = TestData.builder().project("conformance").environment("test")
                     .endpoint(endpoint).disableSse(true).refreshInterval(Duration.ofMillis(10))
                     .trackingHandler(event -> payments.add("healthy/" + event.targetingKey())).build();
-            var down = GFeatureConfig.builder().project("conformance").environment("test")
+            var down = TestData.builder().project("conformance").environment("test")
                     .mode(Mode.REMOTE_OFREP).endpoint(endpoint)
                     .trackingHandler(event -> payments.add("offline/" + event.targetingKey())).build();
             for (boolean primaryDown : List.of(false, true)) {
@@ -166,10 +166,10 @@ class ProviderTest {
 
     @Test
     void shutdownBeforeInitializeIsTerminal() throws Exception {
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test")
                 .initialSnapshot(TestData.evaluatorSnapshot())
-                .telemetry(TelemetryConfig.disabledConfig()).build());
+                .build());
         assertEquals(ErrorCode.PROVIDER_NOT_READY,
                 provider.getBooleanEvaluation("rollout", false, ImmutableContext.EMPTY).getErrorCode());
         provider.shutdown();
@@ -195,7 +195,7 @@ class ProviderTest {
         object.put("key", "object").put("type", "object").put("enabled", true).put("offVariant", "value");
         object.putObject("variants").putObject("value").put("answer", 42);
         Snapshot snapshot = Snapshot.fromNode(data);
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test").initialSnapshot(snapshot).build());
         assertFalse(provider.getProviderHooks().isEmpty());
 
@@ -230,11 +230,11 @@ class ProviderTest {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> handleRemote(exchange, tokens));
         server.start();
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .project("remote").environment("test").mode(Mode.REMOTE_OFREP)
                 .tokenSource(() -> "token-" + tokenCalls.incrementAndGet())
-                .telemetry(TelemetryConfig.disabledConfig())
+
                 .build());
         try {
             provider.initialize(ImmutableContext.EMPTY);
@@ -279,10 +279,10 @@ class ProviderTest {
             }
         });
         server.start();
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .endpoint("http://127.0.0.1:" + server.getAddress().getPort())
                 .project("remote").environment("test").mode(Mode.REMOTE_OFREP)
-                .telemetry(TelemetryConfig.disabledConfig()).build());
+                .build());
         AtomicReference<Throwable> initializationFailure = new AtomicReference<>();
         AtomicBoolean closed = new AtomicBoolean();
         CountDownLatch closeStarted = new CountDownLatch(1);
@@ -321,7 +321,7 @@ class ProviderTest {
     @Test
     void trackingPreservesNullContextValuesInAnImmutableCopy() throws Exception {
         java.util.concurrent.atomic.AtomicReference<TrackingEvent> tracked = new java.util.concurrent.atomic.AtomicReference<>();
-        GFeatureProvider provider = new GFeatureProvider(GFeatureConfig.builder()
+        GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test")
                 .initialSnapshot(TestData.evaluatorSnapshot())
                 .trackingHandler(tracked::set).build());

@@ -26,6 +26,7 @@ public final class GFeatureProvider extends EventProvider {
     private final Metadata metadata;
 
     private final GFeatureConfig config;
+    private static final String METRICS_UNAVAILABLE = "configure OpenTelemetry Metrics by passing TelemetryConfig(false, tracerProvider, meterProvider), configure the DataWay OTLP endpoint and headers, or select the DataKit metrics writer";
     private final TelemetryRuntime telemetry;
     private final SnapshotRuntime runtime;
     private final OfrepClient ofrep;
@@ -69,6 +70,7 @@ public final class GFeatureProvider extends EventProvider {
     public void initialize(EvaluationContext evaluationContext) {
         operationLock.lock();
         try {
+            if (!telemetry.metricsConfigured) throw new IllegalStateException(METRICS_UNAVAILABLE);
             if (runtime.readyForEvaluation()) return;
             if (config.mode() == Mode.REMOTE_OFREP && !config.disableRemoteHealthCheck()) {
                 checkHealth();
@@ -101,7 +103,7 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<Boolean> getBooleanEvaluation(
             String key, Boolean defaultValue, EvaluationContext context) {
-        return evaluate(key, () -> {
+        return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof Boolean)) {
                 resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
@@ -114,7 +116,7 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<String> getStringEvaluation(
             String key, String defaultValue, EvaluationContext context) {
-        return evaluate(key, () -> {
+        return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof String)) {
                 resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
@@ -127,7 +129,7 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<Integer> getIntegerEvaluation(
             String key, Integer defaultValue, EvaluationContext context) {
-        return evaluate(key, () -> {
+        return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty()) {
                 Object value = resolution.value();
@@ -149,7 +151,7 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<Double> getDoubleEvaluation(
             String key, Double defaultValue, EvaluationContext context) {
-        return evaluate(key, () -> {
+        return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty()) {
                 Object value = resolution.value();
@@ -167,7 +169,7 @@ public final class GFeatureProvider extends EventProvider {
     @Override
     public ProviderEvaluation<Value> getObjectEvaluation(
             String key, Value defaultValue, EvaluationContext context) {
-        return evaluate(key, () -> {
+        return evaluate(key, defaultValue, () -> {
             Object defaultObject;
             try {
                 defaultObject = Contexts.fromValue(defaultValue);
@@ -293,7 +295,7 @@ public final class GFeatureProvider extends EventProvider {
                 : runtime.evaluate(key, defaultValue, context);
     }
 
-    private <T> ProviderEvaluation<T> evaluate(String key, Supplier<ProviderEvaluation<T>> evaluation) {
+    private <T> ProviderEvaluation<T> evaluate(String key, T defaultValue, Supplier<ProviderEvaluation<T>> evaluation) {
         TelemetryRuntime.EvaluationOperation operation = telemetry.startEvaluation(key);
         ProviderEvaluation<T> result = null;
         try (Scope ignored = operation.makeCurrent()) {

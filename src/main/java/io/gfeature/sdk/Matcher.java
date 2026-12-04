@@ -53,6 +53,7 @@ final class Matcher {
         if (!exists) return false;
         Object left = context.get(attribute);
         Object right = JsonSupport.toJava(condition.get("value"));
+        if (SemVer.OPERATORS.contains(operator)) return SemVer.matches(operator, left, right);
         if (isNumericOperator(operator)
                 && (!SnapshotValidator.isNumber(left) || !SnapshotValidator.isNumber(right))) {
             return false;
