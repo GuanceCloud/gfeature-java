@@ -5,6 +5,8 @@ import java.util.Map;
 
 /** Language-neutral result produced by evaluator v1. */
 public final class Resolution {
+    // Only the provider conversion path retains the snapshot selected for this call.
+    private Snapshot sourceSnapshot;
     private Object value;
     private String variant;
     private String reason;
@@ -36,6 +38,15 @@ public final class Resolution {
     public String errorCode() { return errorCode; }
     public String errorMessage() { return errorMessage; }
     public Map<String, Object> metadata() { return metadata; }
+
+    void bindSnapshot(Snapshot snapshot) { sourceSnapshot = snapshot; }
+
+    Resolution typeError(String flagKey, Object fallback, String message) {
+        Resolution result = error(fallback, "TYPE_MISMATCH", message);
+        if (sourceSnapshot != null) sourceSnapshot.annotateFallback(flagKey, result);
+        else if (metadata.get("gfeature.flag_version") instanceof String version) result.metadata.put("gfeature.flag_version", version);
+        return result;
+    }
 
     void value(Object value) { this.value = value; }
     void reason(String reason) { this.reason = reason; }

@@ -82,7 +82,7 @@ final class Matcher {
         return false;
     }
 
-    private static boolean equal(Object left, Object right) {
+    static boolean equal(Object left, Object right) {
         if (SnapshotValidator.isNumber(left) && SnapshotValidator.isNumber(right)) {
             return ((Number) left).doubleValue() == ((Number) right).doubleValue();
         }

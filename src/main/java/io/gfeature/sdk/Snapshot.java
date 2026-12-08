@@ -1,5 +1,6 @@
 package io.gfeature.sdk;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.security.PrivateKey;
 import java.security.PublicKey;
@@ -55,6 +56,22 @@ public final class Snapshot {
 
     public Resolution evaluate(String flagKey, Object defaultValue, Map<String, Object> context) {
         return Evaluator.evaluate(root, flagKey, defaultValue, context, Instant.now());
+    }
+
+    void annotateFallback(String flagKey, Resolution result) {
+        JsonNode flag = root.path("flags").get(flagKey);
+        if (!result.errorCode().isEmpty() && flag != null) {
+            JsonNode version = flag.path("metadata").path("gfeature.flag_version");
+            if (version.isTextual()) result.metadata().put("gfeature.flag_version", version.textValue());
+            String match = null;
+            for (var entry : flag.path("variants").properties()) {
+                if (Matcher.equal(JsonSupport.toJava(entry.getValue()), result.value())) {
+                    if (match != null) { match = null; break; }
+                    match = entry.getKey();
+                }
+            }
+            if (match != null) result.metadata().put("gfeature.fallback_variant", match);
+        }
     }
 
     public Resolution evaluateAt(

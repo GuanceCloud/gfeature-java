@@ -22,10 +22,20 @@ class SnapshotIntegrityDeliveryTest {
     void backendChecksumIsRequiredForDeliveryAndCache(@TempDir Path directory) throws Exception {
         byte[] payload = TestData.bytes("testdata/snapshot-integrity/backend-checksum.json");
         var body = new AtomicReference<>(payload);
+        String documentTag = "\"snapshot-5-server_snapshot\"";
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
                 byte[] response = body.get();
+                exchange.getResponseHeaders().set("ETag", "W/" + documentTag);
+                if (response != null && response.length == 0) {
+                    if (!documentTag.equals(exchange.getRequestHeaders().getFirst("If-None-Match"))) {
+                        exchange.sendResponseHeaders(412, -1);
+                        return;
+                    }
+                    exchange.sendResponseHeaders(304, -1);
+                    return;
+                }
                 exchange.sendResponseHeaders(response == null ? 503 : 200, response == null ? -1 : response.length);
                 if (response != null) exchange.getResponseBody().write(response);
             }
@@ -38,6 +48,10 @@ class SnapshotIntegrityDeliveryTest {
         try {
             live.initialize(ImmutableContext.EMPTY);
             assertEquals("紧凑", live.getStringEvaluation("layout", "fallback", ImmutableContext.EMPTY).getValue());
+
+            body.set(new byte[0]);
+            live.refresh();
+            assertEquals(5, live.diagnostics().revision());
 
             ObjectNode original = JsonSupport.parseObject(payload);
             List<ObjectNode> invalid = List.of(

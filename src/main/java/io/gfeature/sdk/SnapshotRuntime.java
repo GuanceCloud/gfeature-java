@@ -13,8 +13,15 @@ import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 final class SnapshotRuntime {
+    private static final Pattern WEAK_ENTITY_TAG = Pattern.compile("W/\"[!\\x23-\\x7e\\x80-\\xff]*\"");
+
+    private static String tagForWeakComparison(String tag) {
+        return WEAK_ENTITY_TAG.matcher(tag).matches() ? tag.substring(2) : tag;
+    }
+
     private final GFeatureConfig config;
     private final TelemetryRuntime telemetry;
     private final RuntimeEvents events;
@@ -173,7 +180,7 @@ final class SnapshotRuntime {
         return closed;
     }
 
-    Resolution evaluate(String flagKey, Object defaultValue, Map<String, Object> context) {
+    Resolution evaluate(String flagKey, Object defaultValue, Map<String, Object> context, Resolution failure) {
         if (!readyForEvaluation()) {
             return Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider is not initialized");
         }
@@ -214,7 +221,9 @@ final class SnapshotRuntime {
                 return Resolution.error(defaultValue, "GENERAL", "snapshot exceeded max stale duration");
             }
         }
-        Resolution resolution = current.evaluateAt(flagKey, defaultValue, context, now);
+        Resolution resolution = failure != null ? failure : current.evaluateAt(flagKey, defaultValue, context, now);
+        if (resolution.errorCode().isEmpty()) resolution.bindSnapshot(current);
+        else current.annotateFallback(flagKey, resolution);
         if (isStale && resolution.errorCode().isEmpty()) resolution.reason("STALE");
         if (loaded != null) resolution.metadata().put(
                 "gfeature.snapshot_age_ms", Math.max(0, Duration.between(loaded, now).toMillis()));
@@ -258,7 +267,7 @@ final class SnapshotRuntime {
         requireCurrentRequest(requestBarrier, requestGeneration);
         String responseETag = response.headers().firstValue("ETag").orElse("");
         if (response.status() == 304) {
-            if (headers.isEmpty() || (!responseETag.isEmpty() && !responseETag.equals(current.etag()))) {
+            if (headers.isEmpty() || (!responseETag.isEmpty() && !tagForWeakComparison(responseETag).equals(tagForWeakComparison(current.etag())))) {
                 throw new IllegalStateException("snapshot endpoint returned 304 without a matching conditional request");
             }
             deliveryGeneration++;
@@ -278,7 +287,7 @@ final class SnapshotRuntime {
             throw failure;
         }
         Snapshot candidate = Snapshot.fromJson(response.body());
-        if (!responseETag.isEmpty() && !responseETag.equals(candidate.etag())) {
+        if (!responseETag.isEmpty() && !tagForWeakComparison(responseETag).equals(tagForWeakComparison(candidate.etag()))) {
             throw new IllegalStateException("snapshot response ETag does not match the signed document");
         }
         if (candidate.revision() <= emptyRevision) {

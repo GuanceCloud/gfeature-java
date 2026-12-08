@@ -9,6 +9,10 @@ final class OpenFeatureAdapter {
     private OpenFeatureAdapter() {}
 
     static <T> ProviderEvaluation<T> evaluation(T value, Resolution resolution) {
+        // A status error may also originate in the OpenFeature client before the provider runs.
+        if (resolution.errorCode().equals("PROVIDER_NOT_READY") || resolution.errorCode().equals("PROVIDER_FATAL")) {
+            resolution.metadata().put("gfeature.source", "provider");
+        }
         return ProviderEvaluation.<T>builder()
                 .value(value)
                 .variant(resolution.variant())

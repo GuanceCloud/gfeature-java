@@ -15,8 +15,9 @@ final class EvaluationMetadata {
         metricKeys.addAll(extra);
     }
 
-    void append(Map<String, Object> metadata, AttributesBuilder metrics, AttributesBuilder event) {
+    void append(Map<String, Object> metadata, AttributesBuilder metrics, AttributesBuilder event, boolean error) {
         metadata.forEach((key, value) -> {
+            if (error && key.equals("gfeature.fallback_variant")) return;
             String name = attributeName(key);
             put(event, name, value);
             if (metricKeys.contains(key) && !(value instanceof String s && s.getBytes(StandardCharsets.UTF_8).length > 512)) {

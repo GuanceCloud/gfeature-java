@@ -59,13 +59,12 @@ final class OfrepClient {
         }
         JsonNode errorCodeNode = result == null ? null : result.get("errorCode");
         if (errorCodeNode != null && (!errorCodeNode.isTextual() || errorCodeNode.textValue().isEmpty())) {
-            return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation returned an invalid errorCode");
+            return remoteFailure(flagKey, defaultValue, result, "PARSE_ERROR", "remote evaluation returned an invalid errorCode");
         }
         String errorCode = errorCodeNode == null ? null : errorCodeNode.textValue();
         if (response.status() < 200 || response.status() >= 300) {
             if (errorCode != null) {
-                return Resolution.error(defaultValue, errorCode,
-                        result.path("errorDetails").asText());
+                return remoteFailure(flagKey, defaultValue, result, errorCode, result.path("errorDetails").asText());
             }
             if (response.status() == 404) {
                 return Resolution.error(defaultValue, "FLAG_NOT_FOUND", "flag was not found");
@@ -75,8 +74,7 @@ final class OfrepClient {
         }
         if (parseError != null) return Resolution.error(defaultValue, "PARSE_ERROR", parseError.getMessage());
         if (errorCode != null) {
-            return Resolution.error(defaultValue, errorCode,
-                    result.path("errorDetails").asText());
+            return remoteFailure(flagKey, defaultValue, result, errorCode, result.path("errorDetails").asText());
         }
         JsonNode keyNode = result.get("key");
         if (keyNode == null || !keyNode.isTextual() || !flagKey.equals(keyNode.textValue())) {
@@ -87,13 +85,22 @@ final class OfrepClient {
         String reason = reasonNode != null && reasonNode.isTextual() ? reasonNode.textValue() : "";
         if (!result.has("value") && (result.hasNonNull("variant")
                 || !(reason.isEmpty() || reason.equals("DEFAULT") || reason.equals("UNKNOWN")))) {
-            return Resolution.error(defaultValue, "PARSE_ERROR", "remote evaluation selected a result without a value");
+            return remoteFailure(flagKey, defaultValue, result, "PARSE_ERROR", "remote evaluation selected a result without a value");
         }
         if (result.has("value") && !SnapshotValidator.validJson(result.get("value"))) {
-            return Resolution.error(defaultValue, "PARSE_ERROR", "remote value is not interoperable JSON");
+            return remoteFailure(flagKey, defaultValue, result, "PARSE_ERROR", "remote value is not interoperable JSON");
         }
         Object value = result.has("value") ? JsonSupport.toJava(result.get("value")) : defaultValue;
         return Resolution.success(value, textOrNull(result.get("variant")), reason.isEmpty() ? "UNKNOWN" : reason, metadata);
+    }
+
+    private static Resolution remoteFailure(String key, Object fallback, JsonNode response, String code, String message) {
+        Resolution result = Resolution.error(fallback, code, message);
+        JsonNode version = response.path("metadata").path("gfeature.flag_version");
+        if (key.equals(response.path("key").textValue()) && version.isTextual()) {
+            result.metadata().put("gfeature.flag_version", version.textValue());
+        }
+        return result;
     }
 
     private static Map<String, Object> metadata(JsonNode value) {

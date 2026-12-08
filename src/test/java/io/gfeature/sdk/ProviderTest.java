@@ -254,6 +254,7 @@ class ProviderTest {
                     "missing-value", "fallback", new ImmutableContext("user-1"));
             assertEquals("fallback", missing.getValue());
             assertNull(missing.getVariant());
+            assertEquals("R5", missing.getFlagMetadata().asUnmodifiableMap().get("gfeature.flag_version"));
             assertEquals(ErrorCode.PARSE_ERROR, missing.getErrorCode());
             assertEquals(List.of("token-1", "token-2", "token-3", "token-4", "token-5"), tokens);
         } finally {
@@ -355,7 +356,7 @@ class ProviderTest {
             payload = new byte[0];
             status = 204;
         } else if (exchange.getRequestURI().getPath().endsWith("/missing-value")) {
-            payload = "{\"key\":\"missing-value\",\"reason\":\"SPLIT\",\"variant\":\"B\"}".getBytes(StandardCharsets.UTF_8);
+            payload = "{\"key\":\"missing-value\",\"reason\":\"SPLIT\",\"variant\":\"B\",\"metadata\":{\"gfeature.flag_version\":\"R5\"}}".getBytes(StandardCharsets.UTF_8);
         } else if (exchange.getRequestURI().getPath().endsWith("/code-default")) {
             exchange.getRequestBody().readAllBytes();
             payload = "{\"key\":\"code-default\",\"reason\":\"DEFAULT\"}"

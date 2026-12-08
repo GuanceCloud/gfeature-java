@@ -30,7 +30,7 @@ class TelemetryTest {
         SdkTracerProvider tracerProvider = SdkTracerProvider.builder()
                 .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build();
         var snapshot = (ObjectNode) TestData.read("testdata/evaluator-v1/vectors.json").path("snapshot");
-        ((ObjectNode) snapshot.at("/flags/disabled/variants")).put("zero", 0.5);
+        ((ObjectNode) snapshot.at("/flags/disabled/variants")).put("zero", 0.5).put("safe", 42);
         GFeatureProvider provider = new GFeatureProvider(TestData.builder()
                 .project("conformance").environment("test")
                 .initialSnapshot(Snapshot.fromNode(snapshot))
@@ -57,6 +57,7 @@ class TelemetryTest {
                 .filter(span -> "disabled".equals(span.getAttributes().get(stringKey("gfeature.flag_key"))))
                 .findFirst().orElseThrow();
         assertEquals("error", mismatch.getAttributes().get(stringKey("gfeature.outcome")));
+        assertEquals("safe", mismatch.getAttributes().get(stringKey("gfeature.fallback_variant")));
         assertEquals("TYPE_MISMATCH", mismatch.getAttributes().get(stringKey("gfeature.error_code")));
 
         tracerProvider.get("application").spanBuilder("after-provider-shutdown").startSpan().end();

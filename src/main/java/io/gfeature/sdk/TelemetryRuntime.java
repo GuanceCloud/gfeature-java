@@ -132,13 +132,17 @@ final class TelemetryRuntime {
     }
 
     EvaluationOperation startEvaluation(String flagKey) {
+        return startEvaluation(flagKey, java.time.Instant.now(), System.nanoTime());
+    }
+
+    EvaluationOperation startEvaluation(String flagKey, java.time.Instant start, long startedNanos) {
         if (!enabled) return new EvaluationOperation(null, Attributes.empty(), 0);
         Attributes attributes = attributes()
                 .put("gfeature.flag_key", flagKey)
                 .put("feature_flag.key", flagKey)
                 .build();
-        Span span = tracer.spanBuilder("gfeature.evaluate").setAllAttributes(attributes).startSpan();
-        return new EvaluationOperation(span, attributes, System.nanoTime());
+        Span span = tracer.spanBuilder("gfeature.evaluate").setStartTimestamp(start).setAllAttributes(attributes).startSpan();
+        return new EvaluationOperation(span, attributes, startedNanos);
     }
 
     Operation startOperation(String name) {
@@ -199,23 +203,29 @@ final class TelemetryRuntime {
             return span == null ? () -> {} : span.makeCurrent();
         }
 
-        void finish(ProviderEvaluation<?> result) {
+        void finish(ProviderEvaluation<?> result, Object defaultValue) {
             if (span == null) return;
             String error = result == null ? "GENERAL" : result.getErrorCode() == null ? "" : result.getErrorCode().name();
             String reason = result == null ? "ERROR" : result.getReason();
             String variant = result == null || result.getVariant() == null ? "" : result.getVariant();
-            Attributes attributes = Attributes.builder().putAll(initial)
+            var attributes = Attributes.builder().putAll(initial)
                     .put("gfeature.outcome", error.isEmpty() ? "success" : "error")
                     .put("gfeature.reason", reason)
                     .put("gfeature.error_code", error)
                     .put("feature_flag.result.reason", reason)
                     .put("feature_flag.result.variant", variant)
-                    .put("error.type", error)
-                    .build();
-            var metrics = attributes.toBuilder();
-            var event = attributes.toBuilder();
+                    .put("error.type", error);
+            if (!error.isEmpty()) {
+                if (defaultValue instanceof Boolean value) attributes.put("gfeature.fallback_boolean", value);
+                if (result != null && result.getFlagMetadata() != null) {
+                    Object key = result.getFlagMetadata().asUnmodifiableMap().get("gfeature.fallback_variant");
+                    if (key instanceof String variantKey) attributes.put("gfeature.fallback_variant", variantKey);
+                }
+            }
+            var metrics = attributes.build().toBuilder();
+            var event = attributes;
             if (result != null && result.getFlagMetadata() != null) {
-                metadata.append(result.getFlagMetadata().asUnmodifiableMap(), metrics, event);
+                metadata.append(result.getFlagMetadata().asUnmodifiableMap(), metrics, event, !error.isEmpty());
             }
             var metricAttrs = metrics.build();
             var eventAttrs = event.build();

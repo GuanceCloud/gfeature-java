@@ -106,7 +106,7 @@ public final class GFeatureProvider extends EventProvider {
         return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof Boolean)) {
-                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not boolean");
+                resolution = resolution.typeError(key, defaultValue, "resolved value is not boolean");
             }
             Boolean value = resolution.errorCode().isEmpty() ? (Boolean) resolution.value() : defaultValue;
             return OpenFeatureAdapter.evaluation(value, resolution);
@@ -119,7 +119,7 @@ public final class GFeatureProvider extends EventProvider {
         return evaluate(key, defaultValue, () -> {
             Resolution resolution = resolve(key, defaultValue, context);
             if (resolution.errorCode().isEmpty() && !(resolution.value() instanceof String)) {
-                resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not string");
+                resolution = resolution.typeError(key, defaultValue, "resolved value is not string");
             }
             String value = resolution.errorCode().isEmpty() ? (String) resolution.value() : defaultValue;
             return OpenFeatureAdapter.evaluation(value, resolution);
@@ -138,7 +138,7 @@ public final class GFeatureProvider extends EventProvider {
                         || number.doubleValue() != Math.rint(number.doubleValue())
                         || number.doubleValue() < Integer.MIN_VALUE
                         || number.doubleValue() > Integer.MAX_VALUE) {
-                    resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not an integer");
+                    resolution = resolution.typeError(key, defaultValue, "resolved value is not an integer");
                 } else {
                     resolution.value(number.intValue());
                 }
@@ -156,7 +156,7 @@ public final class GFeatureProvider extends EventProvider {
             if (resolution.errorCode().isEmpty()) {
                 Object value = resolution.value();
                 if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                    resolution = Resolution.error(defaultValue, "TYPE_MISMATCH", "resolved value is not a number");
+                    resolution = resolution.typeError(key, defaultValue, "resolved value is not a number");
                 } else {
                     resolution.value(number.doubleValue());
                 }
@@ -182,14 +182,14 @@ public final class GFeatureProvider extends EventProvider {
                 return OpenFeatureAdapter.evaluation(defaultValue, resolution);
             }
             if (!(resolution.value() instanceof Map<?, ?>) && !(resolution.value() instanceof List<?>)) {
-                resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved value is not an object");
+                resolution = resolution.typeError(key, defaultObject, "resolved value is not an object");
                 return OpenFeatureAdapter.evaluation(defaultValue, resolution);
             }
             Value value;
             try {
                 value = Value.objectToValue(resolution.value());
             } catch (RuntimeException error) {
-                resolution = Resolution.error(defaultObject, "TYPE_MISMATCH", "resolved object value is invalid");
+                resolution = resolution.typeError(key, defaultObject, "resolved object value is invalid");
                 value = defaultValue;
             }
             return OpenFeatureAdapter.evaluation(value, resolution);
@@ -286,23 +286,31 @@ public final class GFeatureProvider extends EventProvider {
         try {
             context = Contexts.evaluation(evaluationContext);
         } catch (RuntimeException error) {
-            return Resolution.error(defaultValue, "INVALID_CONTEXT", error.getMessage());
+            Resolution failure = Resolution.error(defaultValue, "INVALID_CONTEXT", error.getMessage());
+            if (config.mode() != Mode.REMOTE_OFREP) runtime.evaluate(key, defaultValue, Map.of(), failure);
+            return failure;
         }
         return !runtime.readyForEvaluation()
                 ? Resolution.error(defaultValue, "PROVIDER_NOT_READY", "provider is not initialized")
                 : config.mode() == Mode.REMOTE_OFREP
                 ? ofrep.evaluate(key, defaultValue, context)
-                : runtime.evaluate(key, defaultValue, context);
+                : runtime.evaluate(key, defaultValue, context, null);
     }
 
     private <T> ProviderEvaluation<T> evaluate(String key, T defaultValue, Supplier<ProviderEvaluation<T>> evaluation) {
+        var read = DecisionRead.current(key);
+        if (read != null) {
+            var result = evaluation.get();
+            read.observe(telemetry, result);
+            return result;
+        }
         TelemetryRuntime.EvaluationOperation operation = telemetry.startEvaluation(key);
         ProviderEvaluation<T> result = null;
         try (Scope ignored = operation.makeCurrent()) {
             result = evaluation.get();
             return result;
         } finally {
-            operation.finish(result);
+            operation.finish(result, defaultValue);
         }
     }
 
