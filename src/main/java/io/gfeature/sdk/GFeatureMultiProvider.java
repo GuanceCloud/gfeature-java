@@ -8,9 +8,9 @@ import dev.openfeature.sdk.multiprovider.FirstSuccessfulStrategy;
 import dev.openfeature.sdk.multiprovider.MultiProvider;
 import dev.openfeature.sdk.multiprovider.MultiProviderMetadata;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /** Evaluates in priority order and forwards each tracking call to one ready child. */
@@ -37,7 +37,7 @@ public final class GFeatureMultiProvider extends MultiProvider {
         var original = new LinkedHashMap<String, Metadata>();
         for (var child : children) original.put(child.getMetadata().getName(), child.getMetadata());
         metadata = MultiProviderMetadata.builder().name(MultiProvider.getNAME())
-                .originalMetadata(Map.copyOf(original)).build();
+                .originalMetadata(Collections.unmodifiableMap(original)).build();
     }
 
     @Override

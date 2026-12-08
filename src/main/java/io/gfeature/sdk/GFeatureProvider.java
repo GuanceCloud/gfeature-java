@@ -38,9 +38,9 @@ public final class GFeatureProvider extends EventProvider {
     }
 
     GFeatureProvider(GFeatureConfig config, String name) {
-        metadata = () -> name;
         this.config = config;
         telemetry = new TelemetryRuntime(config);
+        metadata = new DecisionRead.ProviderMetadata(name, telemetry);
         hook = telemetry.enabled() ? new TelemetryHook(telemetry) : null;
         RuntimeEvents events = new RuntimeEvents() {
             @Override public void stale(String message) { emitStale(message); }

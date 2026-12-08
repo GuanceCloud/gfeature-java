@@ -2,10 +2,10 @@
 
 Java 17+ server-side OpenFeature Provider for GFeature.
 
-Download the v0.7.0 source, then run the commands below from its root.
+Download the v0.8.0 source, then run the commands below from its root.
 
 ```sh
-git clone --branch v0.7.0 --depth 1 https://github.com/GuanceCloud/gfeature-java.git
+git clone --branch v0.8.0 --depth 1 https://github.com/GuanceCloud/gfeature-java.git
 cd gfeature-java
 ```
 
@@ -13,7 +13,7 @@ cd gfeature-java
 mvn -DskipTests install
 ```
 
-Add `io.gfeature:gfeature-openfeature-provider:0.7.0` to your application's Maven dependencies. Build the SDK in
+Add `io.gfeature:gfeature-openfeature-provider:0.8.0` to your application's Maven dependencies. Build the SDK in
 CI as well if the application uses a separate Maven repository. The runnable
 example below uses the SDK checkout directly.
 

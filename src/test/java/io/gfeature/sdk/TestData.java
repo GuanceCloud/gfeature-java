@@ -14,6 +14,7 @@ import io.opentelemetry.sdk.common.CompletableResultCode;
 import java.util.Collection;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -24,13 +25,13 @@ final class TestData {
         return GFeatureConfig.builder().telemetry(telemetry(null));
     }
 
-    private static final TelemetryConfig METRICS = newMetricsFixture();
+    private static final TelemetryConfig METRICS = newMetricsFixture(metric -> {});
 
     static TelemetryConfig telemetry(TracerProvider tracer) {
         return new TelemetryConfig(false, tracer, METRICS.meterProvider(), METRICS.exportedPipelines());
     }
 
-    private static TelemetryConfig newMetricsFixture() {
+    static TelemetryConfig newMetricsFixture(Consumer<MetricData> onEvaluations) {
         Set<String> ids = java.util.concurrent.ConcurrentHashMap.newKeySet();
         MetricExporter sink = new MetricExporter() {
             public AggregationTemporality getAggregationTemporality(InstrumentType type) { return AggregationTemporality.CUMULATIVE; }
@@ -39,6 +40,7 @@ final class TestData {
             public CompletableResultCode export(Collection<MetricData> batch) {
                 for (MetricData metric : batch) {
                     if (!metric.getName().equals("gfeature.evaluations")) continue;
+                    onEvaluations.accept(metric);
                     for (var point : metric.getLongSumData().getPoints()) {
                         String id = point.getAttributes().get(AttributeKey.stringKey("gfeature.pipeline.id"));
                         if (id != null) ids.add(id);

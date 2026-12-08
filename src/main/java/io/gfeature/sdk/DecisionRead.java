@@ -6,7 +6,9 @@ import dev.openfeature.sdk.FlagEvaluationOptions;
 import dev.openfeature.sdk.Hook;
 import dev.openfeature.sdk.HookContext;
 import dev.openfeature.sdk.ImmutableMetadata;
+import dev.openfeature.sdk.Metadata;
 import dev.openfeature.sdk.ProviderEvaluation;
+import dev.openfeature.sdk.multiprovider.MultiProviderMetadata;
 import java.time.Instant;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -23,6 +25,30 @@ final class DecisionRead implements Hook<Object> {
     private final Instant started = Instant.now();
     private final long startedNanos = System.nanoTime();
     private TelemetryRuntime first;
+
+    // The native MultiProvider exposes the original child metadata to the client's hooks.
+    static final class ProviderMetadata implements Metadata {
+        private final String name;
+        private final TelemetryRuntime telemetry;
+
+        ProviderMetadata(String name, TelemetryRuntime telemetry) {
+            this.name = name;
+            this.telemetry = telemetry;
+        }
+
+        @Override public String getName() { return name; }
+    }
+
+    private static TelemetryRuntime firstReporter(Metadata metadata) {
+        if (metadata instanceof ProviderMetadata child) return child.telemetry.enabled() ? child.telemetry : null;
+        if (metadata instanceof MultiProviderMetadata group && group.getOriginalMetadata() != null) {
+            for (var member : group.getOriginalMetadata().values()) {
+                var reporter = firstReporter(member);
+                if (reporter != null) return reporter;
+            }
+        }
+        return null;
+    }
 
     DecisionRead(String flag) { this.flag = flag; }
 
@@ -49,6 +75,7 @@ final class DecisionRead implements Hook<Object> {
     @Override
     public void error(HookContext<Object> context, Exception error, Map<String, Object> hints) {
         resolving = false;
+        if (first == null) first = firstReporter(context.getProviderMetadata());
     }
 
     void observe(TelemetryRuntime telemetry, ProviderEvaluation<?> result) {
