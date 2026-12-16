@@ -288,7 +288,7 @@ final class SnapshotRuntime {
         }
         Snapshot candidate = Snapshot.fromJson(response.body());
         if (!responseETag.isEmpty() && !tagForWeakComparison(responseETag).equals(tagForWeakComparison(candidate.etag()))) {
-            throw new IllegalStateException("snapshot response ETag does not match the signed document");
+            throw new IllegalStateException("snapshot response ETag does not match the snapshot document");
         }
         if (candidate.revision() <= emptyRevision) {
             throw new IllegalStateException("snapshot is at or below the confirmed empty-view revision");

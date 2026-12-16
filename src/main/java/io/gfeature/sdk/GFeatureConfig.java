@@ -185,7 +185,11 @@ public final class GFeatureConfig {
     public Snapshot initialSnapshot() { return initialSnapshot; }
     public boolean disableSse() { return disableSse; }
     public boolean disableRemoteHealthCheck() { return disableRemoteHealthCheck; }
+    /** @deprecated SDK 1.x accepts checksum-only delivery. Signing is disabled. */
+    @Deprecated(since = "1.0.0")
     public Map<String, PublicKey> trustedSigningKeys() { return trustedSigningKeys; }
+    /** @deprecated SDK 1.x accepts checksum-only delivery. Signing is disabled. */
+    @Deprecated(since = "1.0.0")
     public boolean requireSignedSnapshots() { return requireSignedSnapshots; }
     public SnapshotRevisionGuard snapshotRevisionGuard() { return snapshotRevisionGuard; }
     public TrackingHandler trackingHandler() { return trackingHandler; }
@@ -240,10 +244,14 @@ public final class GFeatureConfig {
         public Builder initialSnapshot(Snapshot value) { initialSnapshot = value; return this; }
         public Builder disableSse(boolean value) { disableSse = value; return this; }
         public Builder disableRemoteHealthCheck(boolean value) { disableRemoteHealthCheck = value; return this; }
+        /** @deprecated SDK 1.x accepts checksum-only delivery. Signing is disabled. */
+        @Deprecated(since = "1.0.0")
         public Builder trustedSigningKeys(Map<String, PublicKey> value) {
             trustedSigningKeys = value == null ? Map.of() : value;
             return this;
         }
+        /** @deprecated SDK 1.x accepts checksum-only delivery. Signing is disabled. */
+        @Deprecated(since = "1.0.0")
         public Builder requireSignedSnapshots(boolean value) { requireSignedSnapshots = value; return this; }
         public Builder snapshotRevisionGuard(SnapshotRevisionGuard value) { snapshotRevisionGuard = value; return this; }
         public Builder trackingHandler(TrackingHandler value) { trackingHandler = value; return this; }

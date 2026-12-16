@@ -267,6 +267,8 @@ public final class GFeatureProvider extends EventProvider {
         return runtime.diagnostics();
     }
 
+    /** @deprecated SDK 1.x accepts checksum-only delivery. Signing is disabled. */
+    @Deprecated(since = "1.0.0")
     public void updateTrustedSigningKeys(Map<String, PublicKey> keys) {
         runtime.updateTrustedSigningKeys(keys);
     }
